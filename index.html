@@ -1,0 +1,375 @@
+<!DOCTYPE html>
+<html lang="vi">
+<head>
+  <meta charset="UTF-8" />
+  <meta
+    name="viewport"
+    content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
+  />
+  <meta name="theme-color" content="#090d16" />
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="mobile-web-app-capable" content="yes" />
+  <link rel="manifest" href="/manifest.json" />
+  <title>AR Strike — AR FPS Multiplayer</title>
+  <link rel="stylesheet" href="/src/styles/main.css" />
+</head>
+<body>
+  <!-- Rotate prompt for portrait mobile -->
+  <div id="rotate-overlay" class="rotate-overlay" aria-live="polite">
+    <div class="rotate-card">
+      <div class="rotate-icon">↻</div>
+      <h2>Xoay ngang điện thoại</h2>
+      <p>AR Strike được tối ưu cho chế độ màn hình ngang (Landscape).</p>
+      <button id="btn-dismiss-rotate" class="btn btn-ghost btn-sm" type="button">Vẫn tiếp tục</button>
+    </div>
+  </div>
+
+  <!-- Demo mode indicator -->
+  <div id="backend-badge" class="backend-badge hidden" title="Trạng thái đồng bộ">DEMO MODE</div>
+
+  <!-- SCREEN 1: QUICK ENTRY -->
+  <section id="screen-entry" class="screen active">
+    <div class="entry-shell">
+      <header class="brand-header">
+        <div class="brand-tag">REAL-WORLD AR FPS</div>
+        <h1>AR <span>STRIKE</span></h1>
+        <p class="subtitle">Nhận diện người thật trực tiếp bằng Camera sau · Zero-login</p>
+      </header>
+
+      <div class="entry-grid">
+        <div class="card entry-form">
+          <div class="field-group">
+            <label for="input-nickname">Biệt danh (Nickname)</label>
+            <input
+              id="input-nickname"
+              type="text"
+              maxlength="16"
+              placeholder="Ví dụ: Ghost, Viper..."
+              autocomplete="nickname"
+            />
+          </div>
+
+          <div class="field-group">
+            <label>Chế độ / Đội (Màu áo)</label>
+            <div class="team-picker" role="radiogroup" aria-label="Chọn đội">
+              <button type="button" class="team-chip active" data-team="ffa">
+                <span class="dot dot-ffa"></span>FFA
+              </button>
+              <button type="button" class="team-chip" data-team="red">
+                <span class="dot dot-red"></span>Đỏ
+              </button>
+              <button type="button" class="team-chip" data-team="blue">
+                <span class="dot dot-blue"></span>Xanh
+              </button>
+              <button type="button" class="team-chip" data-team="green">
+                <span class="dot dot-green"></span>Lục
+              </button>
+            </div>
+          </div>
+          <p id="entry-error" class="form-error hidden"></p>
+        </div>
+
+        <div class="card entry-actions">
+          <button id="btn-create-room" class="btn btn-primary btn-xl" type="button">
+            Tạo phòng (Create Room)
+          </button>
+
+          <div class="divider"><span>HOẶC</span></div>
+
+          <div class="join-row">
+            <input
+              id="input-room-code"
+              type="tel"
+              inputmode="numeric"
+              maxlength="4"
+              placeholder="Mã 4 số"
+              aria-label="Mã phòng 4 chữ số"
+            />
+            <button id="btn-join-room" class="btn btn-accent btn-lg" type="button">
+              Vào phòng
+            </button>
+          </div>
+          <p class="tiny-hint">Hỗ trợ quét QR hoặc mở link <code>?room=XXXX</code> vào thẳng sảnh chờ.</p>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCREEN 2: LOBBY -->
+  <section id="screen-lobby" class="screen">
+    <div class="lobby-shell">
+      <header class="lobby-topbar">
+        <div class="lobby-title">
+          <span class="pill-live">LOBBY</span>
+          <h2>Phòng chờ trận đấu</h2>
+        </div>
+        <button id="btn-leave-room" class="btn btn-ghost btn-sm" type="button">Rời phòng</button>
+      </header>
+
+      <div class="lobby-grid">
+        <!-- Left: Invite Methods -->
+        <div class="card invite-card">
+          <div class="room-code-wrap">
+            <span class="label">MÃ PHÒNG</span>
+            <div id="lobby-room-code" class="room-code">----</div>
+          </div>
+          <div class="qr-wrap">
+            <canvas id="qr-canvas" width="160" height="160"></canvas>
+            <span class="tiny-hint">Quét QR bằng camera</span>
+          </div>
+          <button id="btn-copy-link" class="btn btn-accent btn-block" type="button">
+            Copy Link mời
+          </button>
+          <span id="copy-feedback" class="copy-feedback hidden">Đã sao chép link mời!</span>
+        </div>
+
+        <!-- Middle: Player List -->
+        <div class="card players-card">
+          <div class="card-head">
+            <h3>Người chơi (<span id="lobby-player-count">0</span>/<span id="lobby-max-count">6</span>)</h3>
+          </div>
+          <ul id="lobby-player-list" class="player-list"></ul>
+        </div>
+
+        <!-- Right: Host Settings + Start -->
+        <div class="card settings-card">
+          <h3>Cài đặt trận đấu</h3>
+          <div class="setting-row">
+            <label for="setting-max-players">Số người tối đa</label>
+            <select id="setting-max-players">
+              <option value="2">2</option>
+              <option value="4">4</option>
+              <option value="6" selected>6</option>
+              <option value="8">8</option>
+              <option value="10">10</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label for="setting-duration">Thời gian trận</label>
+            <select id="setting-duration">
+              <option value="60">1 phút</option>
+              <option value="120">2 phút</option>
+              <option value="180" selected>3 phút</option>
+              <option value="300">5 phút</option>
+              <option value="600">10 phút</option>
+            </select>
+          </div>
+          <div class="setting-row">
+            <label for="setting-max-hp">Máu tối đa (HP)</label>
+            <select id="setting-max-hp">
+              <option value="100">100</option>
+              <option value="250">250</option>
+              <option value="500" selected>500</option>
+              <option value="750">750</option>
+              <option value="1000">1000</option>
+            </select>
+          </div>
+
+          <p id="host-wait-note" class="tiny-hint hidden">Đang chờ chủ phòng bắt đầu trận...</p>
+          <button id="btn-start-match" class="btn btn-primary btn-xl btn-block" type="button">
+            BẮT ĐẦU (START)
+          </button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- SCREEN 3: IN-GAME AR HUD -->
+  <section id="screen-game" class="screen">
+    <div id="camera-stage" class="camera-stage">
+      <video id="camera-feed" autoplay playsinline muted></video>
+      <canvas id="ar-overlay"></canvas>
+    </div>
+
+    <!-- Red damage vignette & grayscale respawn state -->
+    <div id="damage-vignette" class="damage-vignette"></div>
+    <div id="hit-flash" class="hit-flash"></div>
+
+    <!-- HUD Layer -->
+    <div class="hud-layer">
+      <!-- Top Left: Pause, Timer, Vertical HP -->
+      <div class="hud-top-left">
+        <div class="hud-row">
+          <button id="btn-pause" class="hud-icon-btn" type="button" aria-label="Tạm dừng">⏸</button>
+          <div id="hud-timer" class="hud-timer">03:00</div>
+        </div>
+        <div class="hp-vertical-wrap">
+          <div class="hp-bar-track">
+            <div id="hud-hp-fill" class="hp-bar-fill" style="height: 100%"></div>
+          </div>
+          <div class="hp-readout">
+            <span class="hp-label">HP</span>
+            <span id="hud-hp-text" class="hp-value">500</span>
+          </div>
+        </div>
+      </div>
+
+      <!-- Top Right: K/D, AI Badge, Scoreboard, Kill feed -->
+      <div class="hud-top-right">
+        <div class="hud-row">
+          <div id="hud-ai-badge" class="ai-badge loading">AI: Đang tải...</div>
+          <div class="hud-kd">
+            <span class="k-val">K <b id="hud-kills">0</b></span>
+            <span class="d-val">D <b id="hud-deaths">0</b></span>
+          </div>
+          <button id="btn-hud-scoreboard" class="hud-icon-btn" type="button" aria-label="Bảng điểm">🏆</button>
+        </div>
+        <div id="kill-feed" class="kill-feed"></div>
+      </div>
+
+      <!-- Center: Crosshair, Hitmarker & Floating Damage -->
+      <div id="crosshair-zone" class="crosshair-zone">
+        <div id="crosshair" class="crosshair">
+          <span class="ch-line ch-top"></span>
+          <span class="ch-line ch-right"></span>
+          <span class="ch-line ch-bottom"></span>
+          <span class="ch-line ch-left"></span>
+          <span class="ch-dot"></span>
+        </div>
+        <div id="hitmarker" class="hitmarker">
+          <span class="hm-l hm-tl"></span>
+          <span class="hm-l hm-tr"></span>
+          <span class="hm-l hm-bl"></span>
+          <span class="hm-l hm-br"></span>
+        </div>
+      </div>
+      <div id="floating-damage-layer" class="floating-damage-layer"></div>
+
+      <!-- Bottom Left: Heal Skill & AIM -->
+      <div class="hud-bottom-left">
+        <button id="btn-heal" class="skill-btn" type="button" aria-label="Hồi máu">
+          <span class="skill-icon">+</span>
+          <span class="skill-text">HEAL</span>
+          <span id="heal-cooldown" class="cooldown-badge hidden">15</span>
+        </button>
+        <button id="btn-aim" class="aim-btn" type="button" aria-label="Ngắm Zoom">
+          AIM
+        </button>
+      </div>
+
+      <!-- Weapon Foreground (Bottom Right) -->
+      <div id="weapon-rig" class="weapon-rig" aria-hidden="true">
+        <div id="muzzle-flash" class="muzzle-flash"></div>
+        <svg class="weapon-svg" viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="gunMetal" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#3c4657" />
+              <stop offset="55%" stop-color="#1e2531" />
+              <stop offset="100%" stop-color="#0f141d" />
+            </linearGradient>
+            <linearGradient id="gunAccent" x1="0" y1="0" x2="1" y2="0">
+              <stop offset="0%" stop-color="#00f0ff" />
+              <stop offset="100%" stop-color="#0088ff" />
+            </linearGradient>
+          </defs>
+          <!-- Barrel -->
+          <rect x="38" y="64" width="160" height="26" rx="4" fill="#181f2a" stroke="#536178" stroke-width="2" />
+          <rect x="18" y="68" width="24" height="18" rx="2" fill="#0d1118" stroke="#00f0ff" stroke-width="1.5" />
+          <!-- Upper Rail & Body -->
+          <path d="M120 46 L292 46 L312 86 L340 120 L340 212 L250 212 L238 145 L168 145 L154 114 L92 104 L92 64 Z" fill="url(#gunMetal)" stroke="#62738f" stroke-width="2" />
+          <!-- Tactical Sight -->
+          <rect x="198" y="28" width="46" height="18" rx="3" fill="#161d27" stroke="#62738f" stroke-width="2" />
+          <rect x="208" y="32" width="26" height="8" rx="2" fill="#00f0ff" opacity="0.7" />
+          <!-- Neon Energy Strip -->
+          <rect x="122" y="72" width="128" height="6" rx="3" fill="url(#gunAccent)" />
+          <rect x="150" y="92" width="58" height="4" rx="2" fill="#ff3b5c" opacity="0.85" />
+          <!-- Magazine / Grip -->
+          <path d="M196 144 L232 144 L222 206 L186 206 Z" fill="#141a24" stroke="#475569" stroke-width="2" />
+          <path d="M270 128 L314 128 L328 212 L282 212 Z" fill="#101620" stroke="#475569" stroke-width="2" />
+        </svg>
+      </div>
+
+      <!-- Right Edge: Ammo Counter & Reload -->
+      <div class="hud-ammo-rail">
+        <div class="ammo-text">
+          <span id="hud-ammo-cur">21</span><small>/<span id="hud-ammo-max">21</span></small>
+        </div>
+        <div class="ammo-bar-track">
+          <div id="hud-ammo-fill" class="ammo-bar-fill" style="height: 100%"></div>
+        </div>
+        <button id="btn-reload" class="reload-btn" type="button">↻</button>
+      </div>
+
+      <!-- Bottom Right: Large FIRE Button -->
+      <div class="hud-bottom-right">
+        <button id="btn-fire" class="fire-btn" type="button" aria-label="Bắn">
+          <span>FIRE</span>
+        </button>
+      </div>
+    </div>
+
+    <!-- Reloading pill -->
+    <div id="reload-banner" class="reload-banner hidden">ĐANG NẠP ĐẠN...</div>
+
+    <!-- Countdown Overlay (3-2-1) -->
+    <div id="countdown-overlay" class="modal-overlay hidden">
+      <div id="countdown-number" class="countdown-number">3</div>
+    </div>
+
+    <!-- Respawn Overlay (0 HP) -->
+    <div id="respawn-overlay" class="modal-overlay respawn-overlay hidden">
+      <div class="modal-card">
+        <h2 class="text-danger">BẠN ĐÃ BỊ HẠ GỤC</h2>
+        <p id="respawn-killer" class="subtitle">Hồi sinh sau...</p>
+        <div id="respawn-timer" class="respawn-timer">5</div>
+      </div>
+    </div>
+
+    <!-- Pause Modal -->
+    <div id="pause-modal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <h2>Tạm dừng</h2>
+        <div class="modal-actions">
+          <button id="btn-resume" class="btn btn-primary btn-block" type="button">Tiếp tục</button>
+          <button id="btn-toggle-boxes" class="btn btn-ghost btn-block" type="button">Khung AI: BẬT</button>
+          <button id="btn-exit-match" class="btn btn-danger btn-block" type="button">Rời trận đấu</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Camera Error Modal -->
+    <div id="camera-error-modal" class="modal-overlay hidden">
+      <div class="modal-card">
+        <h2 class="text-danger">Không thể mở Camera sau</h2>
+        <p id="camera-error-msg" class="subtitle">Hãy cấp quyền Camera và chạy trang qua HTTPS.</p>
+        <div class="modal-actions">
+          <button id="btn-retry-camera" class="btn btn-primary btn-block" type="button">Thử lại</button>
+          <button id="btn-continue-nocam" class="btn btn-ghost btn-block" type="button">Chơi thử (Không camera)</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Scoreboard / Match End Modal -->
+    <div id="scoreboard-modal" class="modal-overlay hidden">
+      <div class="modal-card modal-wide">
+        <h2 id="scoreboard-title">Bảng điểm</h2>
+        <div class="scoreboard-table-wrap">
+          <table class="scoreboard-table">
+            <thead>
+              <tr>
+                <th>#</th>
+                <th>Người chơi</th>
+                <th>Đội</th>
+                <th>K</th>
+                <th>D</th>
+                <th>HP</th>
+              </tr>
+            </thead>
+            <tbody id="scoreboard-body"></tbody>
+          </table>
+        </div>
+        <div class="modal-actions row-actions">
+          <button id="btn-close-scoreboard" class="btn btn-ghost" type="button">Đóng</button>
+          <button id="btn-back-lobby" class="btn btn-primary hidden" type="button">Về Lobby</button>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- Toast notifications -->
+  <div id="toast" class="toast hidden"></div>
+
+  <script type="module" src="/src/main.js"></script>
+</body>
+</html>

@@ -1,0 +1,11 @@
+{
+  "framework": "vite",
+  "buildCommand": "npm run build",
+  "outputDirectory": "dist",
+  "rewrites": [
+    {
+      "source": "/((?!assets/|manifest\\.json|sw\\.js).*)",
+      "destination": "/index.html"
+    }
+  ]
+}

@@ -1,0 +1,576 @@
+import QRCode from 'qrcode';
+import { audioManager } from './modules/audioManager.js';
+import { RoomManager } from './modules/roomManager.js';
+import { CameraAI } from './modules/cameraAI.js';
+import { CombatHud } from './modules/combatHud.js';
+
+const NICKNAME_KEY = 'ar_fps_nickname';
+const TEAM_KEY = 'ar_fps_team';
+
+const TEAM_LABELS = {
+  ffa: 'FFA',
+  red: 'Đỏ',
+  blue: 'Xanh',
+  green: 'Lục'
+};
+
+const roomManager = new RoomManager();
+const cameraAI = new CameraAI(
+  document.getElementById('camera-feed'),
+  document.getElementById('ar-overlay'),
+  (state, text) => {
+    const badge = document.getElementById('hud-ai-badge');
+    badge.className = `ai-badge ${state}`;
+    badge.textContent = text;
+  }
+);
+const combatHud = new CombatHud({
+  cameraAI,
+  roomManager,
+  onStatsUpdate: () => renderScoreboard()
+});
+
+// UI Elements
+const screens = {
+  entry: document.getElementById('screen-entry'),
+  lobby: document.getElementById('screen-lobby'),
+  game: document.getElementById('screen-game')
+};
+
+const el = {
+  backendBadge: document.getElementById('backend-badge'),
+  nickname: document.getElementById('input-nickname'),
+  roomCodeInput: document.getElementById('input-room-code'),
+  entryError: document.getElementById('entry-error'),
+  teamChips: Array.from(document.querySelectorAll('.team-chip')),
+  btnCreate: document.getElementById('btn-create-room'),
+  btnJoin: document.getElementById('btn-join-room'),
+  lobbyCode: document.getElementById('lobby-room-code'),
+  qrCanvas: document.getElementById('qr-canvas'),
+  btnCopyLink: document.getElementById('btn-copy-link'),
+  copyFeedback: document.getElementById('copy-feedback'),
+  playerList: document.getElementById('lobby-player-list'),
+  playerCount: document.getElementById('lobby-player-count'),
+  maxCount: document.getElementById('lobby-max-count'),
+  settingMaxPlayers: document.getElementById('setting-max-players'),
+  settingDuration: document.getElementById('setting-duration'),
+  settingMaxHp: document.getElementById('setting-max-hp'),
+  hostWaitNote: document.getElementById('host-wait-note'),
+  btnStart: document.getElementById('btn-start-match'),
+  btnLeave: document.getElementById('btn-leave-room'),
+  hudTimer: document.getElementById('hud-timer'),
+  btnPause: document.getElementById('btn-pause'),
+  btnResume: document.getElementById('btn-resume'),
+  btnToggleBoxes: document.getElementById('btn-toggle-boxes'),
+  btnExitMatch: document.getElementById('btn-exit-match'),
+  pauseModal: document.getElementById('pause-modal'),
+  btnFire: document.getElementById('btn-fire'),
+  btnAim: document.getElementById('btn-aim'),
+  btnHeal: document.getElementById('btn-heal'),
+  btnReload: document.getElementById('btn-reload'),
+  countdownOverlay: document.getElementById('countdown-overlay'),
+  countdownNumber: document.getElementById('countdown-number'),
+  cameraErrorModal: document.getElementById('camera-error-modal'),
+  cameraErrorMsg: document.getElementById('camera-error-msg'),
+  btnRetryCam: document.getElementById('btn-retry-camera'),
+  btnContinueNoCam: document.getElementById('btn-continue-nocam'),
+  btnHudScoreboard: document.getElementById('btn-hud-scoreboard'),
+  scoreboardModal: document.getElementById('scoreboard-modal'),
+  scoreboardTitle: document.getElementById('scoreboard-title'),
+  scoreboardBody: document.getElementById('scoreboard-body'),
+  btnCloseScoreboard: document.getElementById('btn-close-scoreboard'),
+  btnBackLobby: document.getElementById('btn-back-lobby'),
+  toast: document.getElementById('toast'),
+  btnDismissRotate: document.getElementById('btn-dismiss-rotate')
+};
+
+let selectedTeam = localStorage.getItem(TEAM_KEY) || 'ffa';
+let activeScreen = 'entry';
+let countdownInterval = null;
+let matchTimerInterval = null;
+let toastTimeout = null;
+let cameraReady = false;
+let currentStatus = 'lobby';
+let boxesVisible = true;
+
+function showScreen(name) {
+  activeScreen = name;
+  Object.entries(screens).forEach(([key, sec]) => {
+    sec.classList.toggle('active', key === name);
+  });
+  document.body.classList.toggle('require-landscape', name === 'game');
+}
+
+function showToast(msg, duration = 2600) {
+  el.toast.textContent = msg;
+  el.toast.classList.remove('hidden');
+  clearTimeout(toastTimeout);
+  toastTimeout = setTimeout(() => el.toast.classList.add('hidden'), duration);
+}
+
+function formatClock(sec) {
+  const s = Math.max(0, Math.floor(sec));
+  const m = Math.floor(s / 60);
+  const r = s % 60;
+  return `${String(m).padStart(2, '0')}:${String(r).padStart(2, '0')}`;
+}
+
+function getValidatedProfile() {
+  const nickname = el.nickname.value.trim();
+  if (!nickname) {
+    el.entryError.textContent = 'Vui lòng nhập Nickname trước khi vào phòng.';
+    el.entryError.classList.remove('hidden');
+    el.nickname.focus();
+    return null;
+  }
+  el.entryError.classList.add('hidden');
+  localStorage.setItem(NICKNAME_KEY, nickname);
+  localStorage.setItem(TEAM_KEY, selectedTeam);
+  return { nickname, team: selectedTeam };
+}
+
+async function lockLandscape() {
+  try {
+    if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
+      await document.documentElement.requestFullscreen().catch(() => {});
+    }
+    if (screen.orientation && screen.orientation.lock) {
+      await screen.orientation.lock('landscape').catch(() => {});
+    }
+  } catch {
+    // Graceful fallback when unsupported (e.g., iOS Safari)
+  }
+}
+
+async function renderInviteQR(code) {
+  const url = `${window.location.origin}${window.location.pathname}?room=${code}`;
+  try {
+    await QRCode.toCanvas(el.qrCanvas, url, {
+      width: 160,
+      margin: 1,
+      color: { dark: '#090d16', light: '#ffffff' }
+    });
+  } catch {
+    // Ignore QR error
+  }
+  return url;
+}
+
+function renderLobby(room) {
+  if (!room) return;
+  const players = Object.values(room.players || {}).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+  const isHost = room.hostId === roomManager.playerId;
+
+  el.lobbyCode.textContent = room.code;
+  el.playerCount.textContent = String(players.length);
+  el.maxCount.textContent = String(room.settings?.maxPlayers || 6);
+
+  el.settingMaxPlayers.value = String(room.settings?.maxPlayers || 6);
+  el.settingDuration.value = String(room.settings?.durationSec || 180);
+  el.settingMaxHp.value = String(room.settings?.maxHp || 500);
+
+  el.settingMaxPlayers.disabled = !isHost;
+  el.settingDuration.disabled = !isHost;
+  el.settingMaxHp.disabled = !isHost;
+  el.btnStart.classList.toggle('hidden', !isHost);
+  el.hostWaitNote.classList.toggle('hidden', isHost);
+
+  el.playerList.innerHTML = '';
+  players.forEach((p) => {
+    const li = document.createElement('li');
+    li.className = 'player-item';
+    li.innerHTML = `
+      <span class="player-meta">
+        <span class="dot dot-${p.team || 'ffa'}"></span>
+        <span>${escapeHtml(p.nickname)}</span>
+        ${p.id === roomManager.playerId ? '<span class="badge-you">BẠN</span>' : ''}
+      </span>
+      <span class="player-meta">
+        ${p.isHost ? '<span class="badge-host">HOST</span>' : ''}
+        <small style="color:var(--text-muted)">${TEAM_LABELS[p.team] || 'FFA'}</small>
+      </span>
+    `;
+    el.playerList.appendChild(li);
+  });
+}
+
+function renderScoreboard(titleOverride = null, showBackLobby = false) {
+  const room = roomManager.latestRoom;
+  if (!room) return;
+  if (titleOverride) el.scoreboardTitle.textContent = titleOverride;
+  el.btnBackLobby.classList.toggle('hidden', !showBackLobby);
+
+  const players = Object.values(room.players || {}).sort(
+    (a, b) => (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0)
+  );
+  el.scoreboardBody.innerHTML = '';
+  players.forEach((p, idx) => {
+    const tr = document.createElement('tr');
+    tr.innerHTML = `
+      <td>${idx + 1}</td>
+      <td style="text-align:left;font-weight:700">${escapeHtml(p.nickname)}${
+        p.id === roomManager.playerId ? ' <small style="color:var(--accent-cyan)">(Bạn)</small>' : ''
+      }</td>
+      <td><span class="dot dot-${p.team || 'ffa'}"></span> ${TEAM_LABELS[p.team] || 'FFA'}</td>
+      <td style="color:#4ade80;font-weight:800">${p.kills || 0}</td>
+      <td style="color:#fb7185;font-weight:800">${p.deaths || 0}</td>
+      <td>${p.hp ?? 0}</td>
+    `;
+    el.scoreboardBody.appendChild(tr);
+  });
+}
+
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[ch]);
+}
+
+async function initGameCameraAndAI() {
+  if (cameraReady) {
+    cameraAI.startDetectionLoop();
+    return;
+  }
+  try {
+    await cameraAI.startCamera();
+    el.cameraErrorModal.classList.add('hidden');
+    cameraReady = true;
+    cameraAI.startDetectionLoop();
+    cameraAI.loadModel().catch(() => {});
+  } catch (err) {
+    el.cameraErrorMsg.textContent = err.message;
+    el.cameraErrorModal.classList.remove('hidden');
+  }
+}
+
+function stopMatchTimers() {
+  if (countdownInterval) {
+    clearInterval(countdownInterval);
+    countdownInterval = null;
+  }
+  if (matchTimerInterval) {
+    clearInterval(matchTimerInterval);
+    matchTimerInterval = null;
+  }
+}
+
+function enterCountdownAndPlay(room) {
+  stopMatchTimers();
+  showScreen('game');
+  lockLandscape();
+  el.scoreboardModal.classList.add('hidden');
+  el.pauseModal.classList.add('hidden');
+
+  const maxHp = room.settings?.maxHp || 500;
+  combatHud.resetForMatch(maxHp);
+  combatHud.setEnabled(false);
+
+  // Start rear camera immediately so stream is ready when countdown finishes
+  initGameCameraAndAI();
+
+  let lastCount = -1;
+  el.countdownOverlay.classList.remove('hidden');
+
+  countdownInterval = setInterval(() => {
+    const elapsed = Date.now() - (room.countdownStart || Date.now());
+    const remSec = Math.ceil((3000 - elapsed) / 1000);
+
+    if (remSec > 0) {
+      if (remSec !== lastCount) {
+        lastCount = remSec;
+        el.countdownNumber.textContent = String(remSec);
+        el.countdownNumber.style.animation = 'none';
+        void el.countdownNumber.offsetWidth;
+        el.countdownNumber.style.animation = '';
+        audioManager.playCountdown(false);
+      }
+    } else {
+      clearInterval(countdownInterval);
+      countdownInterval = null;
+      el.countdownNumber.textContent = 'GO!';
+      audioManager.playCountdown(true);
+      setTimeout(() => {
+        el.countdownOverlay.classList.add('hidden');
+        combatHud.setEnabled(true);
+      }, 420);
+
+      if (room.hostId === roomManager.playerId && room.status === 'countdown') {
+        roomManager.setRoomStatus('playing');
+      }
+      startMatchClock(room.matchEndAt || Date.now() + (room.settings?.durationSec || 180) * 1000);
+    }
+  }, 120);
+}
+
+function startMatchClock(matchEndAt) {
+  if (matchTimerInterval) clearInterval(matchTimerInterval);
+  const updateClock = () => {
+    const leftSec = Math.max(0, Math.ceil((matchEndAt - Date.now()) / 1000));
+    el.hudTimer.textContent = formatClock(leftSec);
+    el.hudTimer.classList.toggle('urgent', leftSec <= 20);
+    if (leftSec <= 0) {
+      clearInterval(matchTimerInterval);
+      matchTimerInterval = null;
+      combatHud.setEnabled(false);
+      if (roomManager.latestRoom?.hostId === roomManager.playerId) {
+        roomManager.setRoomStatus('ended');
+      }
+      renderScoreboard('HẾT GIỜ — KẾT QUẢ TRẬN ĐẤU', true);
+      el.scoreboardModal.classList.remove('hidden');
+    }
+  };
+  updateClock();
+  matchTimerInterval = setInterval(updateClock, 500);
+}
+
+function handleRoomUpdate(room) {
+  if (!room) return;
+  const prevStatus = currentStatus;
+  currentStatus = room.status;
+
+  if (room.status === 'lobby') {
+    stopMatchTimers();
+    combatHud.setEnabled(false);
+    combatHud.clearTimers();
+    cameraAI.stopCamera();
+    cameraReady = false;
+    el.scoreboardModal.classList.add('hidden');
+    el.pauseModal.classList.add('hidden');
+    renderLobby(room);
+    if (activeScreen !== 'lobby') {
+      showScreen('lobby');
+      renderInviteQR(room.code);
+    }
+  } else if (room.status === 'countdown' && prevStatus !== 'countdown') {
+    enterCountdownAndPlay(room);
+  } else if (room.status === 'playing') {
+    const me = room.players?.[roomManager.playerId];
+    if (activeScreen !== 'game') {
+      // Direct reconnect into ongoing match
+      showScreen('game');
+      lockLandscape();
+      combatHud.resetForMatch(room.settings?.maxHp || 500);
+      if (me) combatHud.syncLocalPlayer(me);
+      combatHud.setEnabled(true);
+      initGameCameraAndAI();
+      startMatchClock(room.matchEndAt || Date.now() + 60000);
+    } else if (me) {
+      combatHud.syncLocalPlayer(me);
+    }
+  } else if (room.status === 'ended') {
+    stopMatchTimers();
+    combatHud.setEnabled(false);
+    renderScoreboard('HẾT GIỜ — KẾT QUẢ TRẬN ĐẤU', true);
+    el.scoreboardModal.classList.remove('hidden');
+  }
+}
+
+function handleHitEvent(event) {
+  if (event.type !== 'hit') return;
+  const room = roomManager.latestRoom;
+  if (!room) return;
+  const target = room.players?.[event.targetId];
+  if (event.targetId === roomManager.playerId) {
+    combatHud.handleIncomingHit(event);
+  } else if (event.attackerId === roomManager.playerId && target) {
+    combatHud.addKillFeed(
+      `Bạn bắn trúng ${target.nickname} (-${event.damage}${event.isHeadshot ? ' CRIT!' : ''})`
+    );
+  }
+}
+
+function bindEvents() {
+  // Register SW
+  if ('serviceWorker' in navigator) {
+    window.addEventListener('load', () => {
+      navigator.serviceWorker.register('/sw.js').catch(() => {});
+    });
+  }
+
+  // Unlock Web Audio on first tap
+  document.addEventListener('pointerdown', () => audioManager.unlock(), { once: true });
+
+  // Team selector
+  el.teamChips.forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.team === selectedTeam);
+    chip.addEventListener('click', () => {
+      selectedTeam = chip.dataset.team;
+      el.teamChips.forEach((c) => c.classList.toggle('active', c === chip));
+    });
+  });
+
+  // Create room
+  el.btnCreate.addEventListener('click', async () => {
+    const profile = getValidatedProfile();
+    if (!profile) return;
+    el.btnCreate.disabled = true;
+    try {
+      const { room } = await roomManager.createRoom(profile, {
+        maxPlayers: Number(el.settingMaxPlayers.value),
+        durationSec: Number(el.settingDuration.value),
+        maxHp: Number(el.settingMaxHp.value)
+      });
+      renderLobby(room);
+      showScreen('lobby');
+      await renderInviteQR(room.code);
+      showToast(`Đã tạo phòng ${room.code}`);
+    } catch (err) {
+      el.entryError.textContent = err.message;
+      el.entryError.classList.remove('hidden');
+    } finally {
+      el.btnCreate.disabled = false;
+    }
+  });
+
+  // Join room
+  const doJoin = async () => {
+    const profile = getValidatedProfile();
+    if (!profile) return;
+    const code = el.roomCodeInput.value.trim();
+    el.btnJoin.disabled = true;
+    try {
+      const { room, reconnected } = await roomManager.joinRoom(code, profile);
+      handleRoomUpdate(room);
+      if (room.status === 'lobby') {
+        await renderInviteQR(room.code);
+      }
+      showToast(reconnected ? 'Đã kết nối lại phòng cũ!' : `Đã vào phòng ${room.code}`);
+    } catch (err) {
+      el.entryError.textContent = err.message;
+      el.entryError.classList.remove('hidden');
+    } finally {
+      el.btnJoin.disabled = false;
+    }
+  };
+  el.btnJoin.addEventListener('click', doJoin);
+  el.roomCodeInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') doJoin();
+  });
+
+  // Copy invite link
+  el.btnCopyLink.addEventListener('click', async () => {
+    if (!roomManager.roomCode) return;
+    const url = `${window.location.origin}${window.location.pathname}?room=${roomManager.roomCode}`;
+    try {
+      await navigator.clipboard.writeText(url);
+    } catch {
+      const temp = document.createElement('input');
+      temp.value = url;
+      document.body.appendChild(temp);
+      temp.select();
+      document.execCommand('copy');
+      temp.remove();
+    }
+    el.copyFeedback.classList.remove('hidden');
+    setTimeout(() => el.copyFeedback.classList.add('hidden'), 2000);
+  });
+
+  // Host settings
+  const pushSettings = () => {
+    roomManager.updateSettings({
+      maxPlayers: Number(el.settingMaxPlayers.value),
+      durationSec: Number(el.settingDuration.value),
+      maxHp: Number(el.settingMaxHp.value)
+    });
+  };
+  el.settingMaxPlayers.addEventListener('change', pushSettings);
+  el.settingDuration.addEventListener('change', pushSettings);
+  el.settingMaxHp.addEventListener('change', pushSettings);
+
+  // Start match
+  el.btnStart.addEventListener('click', () => {
+    audioManager.unlock();
+    roomManager.startMatch();
+  });
+
+  // Leave room
+  el.btnLeave.addEventListener('click', async () => {
+    await roomManager.leaveRoom();
+    currentStatus = 'lobby';
+    showScreen('entry');
+  });
+
+  // In-game controls
+  el.btnFire.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    combatHud.fire();
+  });
+  el.btnAim.addEventListener('pointerdown', (e) => {
+    e.preventDefault();
+    combatHud.toggleAim();
+  });
+  el.btnHeal.addEventListener('click', () => combatHud.triggerHeal());
+  el.btnReload.addEventListener('click', () => combatHud.triggerReload());
+
+  // Pause modal
+  el.btnPause.addEventListener('click', () => el.pauseModal.classList.remove('hidden'));
+  el.btnResume.addEventListener('click', () => el.pauseModal.classList.add('hidden'));
+  el.btnToggleBoxes.addEventListener('click', () => {
+    boxesVisible = !boxesVisible;
+    cameraAI.setShowBoxes(boxesVisible);
+    el.btnToggleBoxes.textContent = `Khung AI: ${boxesVisible ? 'BẬT' : 'TẮT'}`;
+  });
+  el.btnExitMatch.addEventListener('click', async () => {
+    stopMatchTimers();
+    combatHud.setEnabled(false);
+    combatHud.clearTimers();
+    cameraAI.stopCamera();
+    cameraReady = false;
+    el.pauseModal.classList.add('hidden');
+    await roomManager.leaveRoom();
+    currentStatus = 'lobby';
+    showScreen('entry');
+  });
+
+  // Camera error fallbacks
+  el.btnRetryCam.addEventListener('click', () => initGameCameraAndAI());
+  el.btnContinueNoCam.addEventListener('click', () => {
+    el.cameraErrorModal.classList.add('hidden');
+    cameraAI.enableNoCameraMode();
+    cameraAI.startDetectionLoop();
+  });
+
+  // Scoreboard
+  el.btnHudScoreboard.addEventListener('click', () => {
+    renderScoreboard('BẢNG ĐIỂM TRỰC TIẾP', false);
+    el.scoreboardModal.classList.remove('hidden');
+  });
+  el.btnCloseScoreboard.addEventListener('click', () => el.scoreboardModal.classList.add('hidden'));
+  el.btnBackLobby.addEventListener('click', () => roomManager.returnToLobby());
+
+  // Dismiss rotate overlay
+  el.btnDismissRotate.addEventListener('click', () => {
+    document.body.classList.add('rotate-dismissed');
+  });
+
+  // Subscribe room & hit events
+  roomManager.onRoomChange(handleRoomUpdate);
+  roomManager.onHitEvent(handleHitEvent);
+}
+
+function bootstrap() {
+  // Restore saved nickname
+  const savedNick = localStorage.getItem(NICKNAME_KEY);
+  if (savedNick) el.nickname.value = savedNick;
+
+  // Show demo badge if Firebase not configured
+  if (roomManager.getModeLabel() === 'demo') {
+    el.backendBadge.classList.remove('hidden');
+  }
+
+  // Handle ?room=XXXX invite link
+  const params = new URLSearchParams(window.location.search);
+  const invitedCode = params.get('room');
+  if (invitedCode && /^\d{4}$/.test(invitedCode)) {
+    el.roomCodeInput.value = invitedCode;
+    showToast(`Đã điền mã phòng mời: ${invitedCode}`);
+  }
+
+  bindEvents();
+}
+
+bootstrap();

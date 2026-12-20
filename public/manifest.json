@@ -1,0 +1,18 @@
+{
+  "name": "AR Strike FPS",
+  "short_name": "AR Strike",
+  "description": "Mobile-first AR FPS Multiplayer using rear camera & real-time person detection.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#090d16",
+  "theme_color": "#090d16",
+  "icons": [
+    {
+      "src": "data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 192 192'%3E%3Crect width='192' height='192' rx='32' fill='%23090d16'/%3E%3Ccircle cx='96' cy='96' r='54' fill='none' stroke='%2300f0ff' stroke-width='10'/%3E%3Cline x1='96' y1='22' x2='96' y2='62' stroke='%2300f0ff' stroke-width='10'/%3E%3Cline x1='96' y1='130' x2='96' y2='170' stroke='%2300f0ff' stroke-width='10'/%3E%3Cline x1='22' y1='96' x2='62' y2='96' stroke='%2300f0ff' stroke-width='10'/%3E%3Cline x1='130' y1='96' x2='170' y2='96' stroke='%2300f0ff' stroke-width='10'/%3E%3Ccircle cx='96' cy='96' r='10' fill='%23ff3b5c'/%3E%3C/svg%3E",
+      "sizes": "192x192",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    }
+  ]
+}
