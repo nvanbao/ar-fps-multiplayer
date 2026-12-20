@@ -1,96 +1,65 @@
-# AR FPS Multiplayer (PWA)
+# AR Strike — AR FPS Multiplayer (Production PWA)
 
-Ứng dụng Web Game **AR FPS Multiplayer** (Mobile-first PWA) sử dụng camera sau điện thoại và nhận diện người theo thời gian thực bằng **TensorFlow.js (COCO-SSD - `class: person`)** ngay trên trình duyệt — không cần thẻ QR gắn trên người chơi.
+Ứng dụng Web Game **AR FPS Multiplayer** (Mobile-first PWA) sử dụng camera sau điện thoại, nhận diện người (`COCO-SSD`) + **màu áo HSV**, và đồng bộ thời gian thực qua **Firebase Realtime Database** (`runTransaction`, `serverTimestamp`, `onDisconnect`, Host Migration).
 
-## 1. Kiến trúc hệ thống
+## 1. Kiến trúc module
 
 ```text
-ar-fps-multiplayer/
-├── index.html                    # Giao diện 5 màn hình: Entry, Lobby, Game HUD, Modals
-├── vite.config.js                # Cấu hình Vite (hỗ trợ LAN testing)
-├── package.json
+D:\ar-fps-multiplayer/
+├── database.rules.json           # Firebase RTDB Security Rules chuẩn production
+├── vercel.json                   # Cấu hình deploy Vercel + SPA rewrites
+├── vite.config.js                # Code-splitting TF.js / COCO-SSD / Firebase
+├── .env.example                  # Mẫu biến môi trường Vite
 ├── public/
-│   ├── manifest.json             # PWA manifest (fullscreen + landscape)
-│   └── sw.js                     # Service Worker cache-first cơ bản
+│   ├── manifest.json             # PWA fullscreen landscape
+│   └── sw.js                     # Network-first HTML, Cache-first assets, bypass Firebase
 └── src/
-    ├── config/
-    │   └── firebaseConfig.js     # Cấu hình Firebase Realtime Database
+    ├── config/firebaseConfig.js  # Đọc VITE_FIREBASE_* hoặc fallback Demo Mode
     ├── modules/
-    │   ├── audioManager.js       # Web Audio API tổng hợp âm thanh súng/hit/headshot/reload/heal
-    │   ├── roomManager.js        # Dual-backend: Firebase RTDB + Local/Demo fallback (BroadcastChannel)
-    │   ├── cameraAI.js           # Camera sau + TensorFlow.js COCO-SSD + ánh xạ bbox cover
-    │   └── combatHud.js          # Combat logic, đạn, reload, AIM zoom, heal skill, VFX
-    ├── styles/
-    │   └── main.css              # Mobile-first landscape CSS, chống zoom chạm nhanh
-    └── main.js                   # Điều phối Entry -> Lobby (QR) -> Countdown -> Match -> Scoreboard
+    │   ├── roomManager.js        # Transactions, serverTimeOffset, Host Migration, HSV target matching
+    │   ├── cameraAI.js           # Lazy COCO-SSD, cover bbox + zoom, 16x16 HSV shirt match, Mock Camera
+    │   ├── combatHud.js          # FireRate lock, Spawn Protection 3s, atomic heal, safe-area HUD
+    │   └── audioManager.js       # Web Audio API + iOS Safari silent-buffer unlock
+    ├── styles/main.css           # Mobile-first landscape, anti-zoom, safe-area insets
+    └── main.js                   # Entry, Lobby (QR + màu áo), WakeLock, visibility pause, auto-reconnect
 ```
 
-### Luồng hoạt động chính
-1. **Zero-friction Entry:** Nhập Nickname (lưu `localStorage`), chọn chế độ (`FFA` hoặc đội `Red`/`Blue`/`Green`), bấm **Tạo phòng** hoặc **Vào phòng**.
-2. **Lobby & Invite siêu tốc:**
-   - Mã phòng **4 chữ số** ngẫu nhiên (`1000–9999`).
-   - **QR Code tự động** (`qrcode` canvas) dẫn tới `https://domain/?room=XXXX`.
-   - Nút **Copy Link mời**.
-   - Host chỉnh nhanh: số người tối đa (`2–10`), thời gian trận (`1–10 phút`), máu tối đa (`100–1000 HP`).
-3. **Reconnect tự động:** `playerId` lưu theo mã phòng trong `sessionStorage` (`ar_fps_player_<roomCode>`), mở lại link sẽ khôi phục máu/điểm/mạng hiện tại.
-4. **AR Hit Detection (Client-side):**
-   - Camera sau `facingMode: "environment"`, ánh xạ chính xác bounding box cho khung hình `object-fit: cover`.
-   - Bắn trúng **20% trên cùng** của bounding box `person` → **Headshot (60–80 DMG CRIT!)**.
-   - Bắn trúng **80% còn lại** → **Body shot (25–35 DMG)**.
-5. **Realtime Sync:**
-   - Khi đã cấu hình `firebaseConfig.js`, dữ liệu phòng, người chơi, máu, điểm và sự kiện bắn trúng đồng bộ qua **Firebase Realtime Database**.
-   - Khi chưa cấu hình Firebase, ứng dụng tự chuyển sang **Demo Mode** (`localStorage` + `BroadcastChannel`) để thử nghiệm ngay trên nhiều tab trình duyệt.
+## 2. Cấu hình môi trường (`.env.local`)
 
----
+1. Copy `.env.example` thành `.env.local`.
+2. Tạo project tại [Firebase Console](https://console.firebase.google.com/), bật **Realtime Database** (region `asia-southeast1`).
+3. Dán thông tin Web App vào `.env.local`:
+   ```env
+   VITE_FIREBASE_API_KEY=...
+   VITE_FIREBASE_AUTH_DOMAIN=...
+   VITE_FIREBASE_DATABASE_URL=https://<project>-default-rtdb.asia-southeast1.firebasedatabase.app
+   VITE_FIREBASE_PROJECT_ID=...
+   VITE_FIREBASE_STORAGE_BUCKET=...
+   VITE_FIREBASE_MESSAGING_SENDER_ID=...
+   VITE_FIREBASE_APP_ID=...
+   ```
+   *(Nếu chưa điền `.env.local`, app tự chạy **Demo Mode** bằng `localStorage` + `BroadcastChannel`.)*
 
-## 2. Cài đặt & chạy thử local
+## 3. Deploy `database.rules.json` lên Firebase
+
+```bash
+npm install -g firebase-tools
+firebase login
+firebase init database   # chọn project của bạn và giữ file database.rules.json
+firebase deploy --only database
+```
+
+Hoặc mở **Firebase Console → Realtime Database → Rules**, dán nội dung từ [database.rules.json](database.rules.json) rồi bấm **Publish**.
+
+## 4. Chạy local & test HTTPS trên điện thoại cùng Wi-Fi
 
 ```bash
 npm install
 npm run dev
 ```
 
-Mặc định Vite chạy với `host: true`, hiển thị cả URL `localhost` và địa chỉ LAN để mở nhanh trên cùng mạng Wi-Fi.
-
-### Build bản production
-
-```bash
-npm run build
-npm run preview
-```
-
----
-
-## 3. Cấu hình Firebase Realtime Database
-
-1. Tạo dự án tại [Firebase Console](https://console.firebase.google.com/).
-2. Bật **Build → Realtime Database** (chọn region gần nhất, ví dụ `asia-southeast1`).
-3. Vào **Project Settings → Your apps → Web**, copy `firebaseConfig` và dán vào [src/config/firebaseConfig.js](src/config/firebaseConfig.js).
-4. Cấu hình **Database Rules** (mẫu để test nhanh, hãy siết chặt quyền khi triển khai production):
-
-```json
-{
-  "rules": {
-    "rooms": {
-      "$roomCode": {
-        ".read": true,
-        ".write": true,
-        "events": {
-          ".indexOn": ["createdAt"]
-        }
-      }
-    }
-  }
-}
-```
-
----
-
-## 4. Thử nghiệm trên điện thoại (BẮT BUỘC HTTPS)
-
-Trình duyệt di động **chặn quyền Camera (`getUserMedia`)** trên HTTP thường (trừ `localhost`). Để mở camera sau trên điện thoại, hãy dùng một trong các cách sau:
-
-- **Cloudflare Tunnel (nhanh, miễn phí):**
+Trình duyệt di động yêu cầu **HTTPS** để mở camera sau (`getUserMedia`):
+- **Cloudflare Tunnel (khuyên dùng):**
   ```bash
   npx cloudflared tunnel --url http://localhost:5173
   ```
@@ -98,31 +67,17 @@ Trình duyệt di động **chặn quyền Camera (`getUserMedia`)** trên HTTP 
   ```bash
   ngrok http 5173
   ```
-- **Deploy trực tiếp:** Đẩy thư mục dự án lên **Vercel** hoặc **Netlify** (tự động cấp HTTPS).
+- Trên PC không có camera, game tự động chuyển sang **Practice Mode (Mock Camera)** với 2 mục tiêu di chuyển (áo đỏ & áo xanh) để test hitbox, headshot và màu áo HSV.
 
-> Mẹo: Khi mở trên iOS Safari / Android Chrome, chọn **Add to Home Screen** để chạy toàn màn hình ngang như ứng dụng native.
+## 5. Push lên GitHub & Deploy lên Vercel
 
----
+```bash
+git add .
+git commit -m "Upgrade AR Strike to production"
+git push origin main
+```
 
-## 5. Push lên Git & Deploy lên Vercel (HTTPS miễn phí)
-
-### Push lên GitHub
-1. Tạo một repository mới trên GitHub (ví dụ: `ar-fps-multiplayer`).
-2. Chạy lệnh trong thư mục `D:\ar-fps-multiplayer`:
-   ```bash
-   git remote add origin https://github.com/<username>/<repo>.git
-   git push -u origin main
-   ```
-
-### Deploy bằng Vercel
-1. Vào [vercel.com](https://vercel.com) → **Add New → Project** → chọn repo GitHub vừa push.
-2. Vercel tự nhận diện `vercel.json` (`vite`, `npm run build`, output `dist`).
-3. *(Tùy chọn cho Multiplayer thật)* Vào **Settings → Environment Variables** và thêm các biến từ `.env.example`:
-   - `VITE_FIREBASE_API_KEY`
-   - `VITE_FIREBASE_AUTH_DOMAIN`
-   - `VITE_FIREBASE_DATABASE_URL`
-   - `VITE_FIREBASE_PROJECT_ID`
-   - `VITE_FIREBASE_STORAGE_BUCKET`
-   - `VITE_FIREBASE_MESSAGING_SENDER_ID`
-   - `VITE_FIREBASE_APP_ID`
-4. Bấm **Deploy** — bạn sẽ có link `https://*.vercel.app` dùng ngay camera sau trên điện thoại!
+Trên [vercel.com](https://vercel.com):
+1. Import repository GitHub (`vercel.json` tự cấu hình Vite & output `dist`).
+2. Vào **Settings → Environment Variables**, thêm toàn bộ biến `VITE_FIREBASE_*` từ `.env.example`.
+3. Bấm **Deploy** — dùng ngay URL `https://*.vercel.app` trên iOS Safari & Android Chrome.

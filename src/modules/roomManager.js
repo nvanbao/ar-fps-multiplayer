@@ -8,12 +8,21 @@ import {
   push,
   remove,
   onValue,
-  onChildAdded
+  onChildAdded,
+  onDisconnect,
+  runTransaction,
+  serverTimestamp,
+  query,
+  orderByChild,
+  startAt
 } from 'firebase/database';
 import { firebaseConfig, isFirebaseConfigured } from '../config/firebaseConfig.js';
 
 const DEMO_PREFIX = 'ar_fps_demo_room_';
 const SESSION_PLAYER_PREFIX = 'ar_fps_player_';
+const ACTIVE_SESSION_KEY = 'ar_fps_active_session';
+const HOST_OFFLINE_GRACE_MS = 10000;
+const HEARTBEAT_MS = 5000;
 
 function genId(prefix = 'p') {
   return `${prefix}_${Math.random().toString(36).slice(2, 9)}${Date.now().toString(36).slice(-4)}`;
@@ -32,47 +41,63 @@ function safeParse(str, fallback = null) {
 }
 
 /**
- * Dual-backend realtime room manager:
- * - Uses Firebase Realtime Database when firebaseConfig is configured.
- * - Falls back seamlessly to localStorage + BroadcastChannel (Demo Mode).
+ * Production dual-backend realtime room manager:
+ * - Firebase RTDB with runTransaction, serverTimeOffset, onDisconnect, Host Migration.
+ * - Demo Mode fallback (localStorage + BroadcastChannel) with identical atomic semantics.
  */
 export class RoomManager {
   constructor() {
     this.useFirebase = isFirebaseConfigured();
     this.db = null;
+    this.serverTimeOffset = 0;
+
     if (this.useFirebase) {
       const app = initializeApp(firebaseConfig);
       this.db = getDatabase(app);
+      onValue(ref(this.db, '.info/serverTimeOffset'), (snap) => {
+        this.serverTimeOffset = Number(snap.val() || 0);
+      });
     }
 
     this.roomCode = null;
     this.playerId = null;
+    this.joinedAt = 0;
     this.channel = null;
     this.unsubscribers = [];
     this.seenEvents = new Set();
     this.roomListeners = new Set();
     this.eventListeners = new Set();
     this.latestRoom = null;
+    this.heartbeatTimer = null;
+    this.hostMonitorTimer = null;
+    this.disconnectRef = null;
   }
 
   getModeLabel() {
     return this.useFirebase ? 'firebase' : 'demo';
   }
 
-  _sessionKey(code) {
-    return `${SESSION_PLAYER_PREFIX}${code}`;
+  /** Current clock synchronized with Firebase server time. */
+  getServerNow() {
+    return Date.now() + this.serverTimeOffset;
+  }
+
+  getActiveSession() {
+    return safeParse(sessionStorage.getItem(ACTIVE_SESSION_KEY), null);
+  }
+
+  _saveActiveSession(code, playerId) {
+    sessionStorage.setItem(`${SESSION_PLAYER_PREFIX}${code}`, playerId);
+    sessionStorage.setItem(ACTIVE_SESSION_KEY, JSON.stringify({ roomCode: code, playerId }));
   }
 
   _getSavedPlayerId(code) {
-    return sessionStorage.getItem(this._sessionKey(code));
+    return sessionStorage.getItem(`${SESSION_PLAYER_PREFIX}${code}`);
   }
 
-  _savePlayerId(code, id) {
-    sessionStorage.setItem(this._sessionKey(code), id);
-  }
-
-  _clearPlayerId(code) {
-    sessionStorage.removeItem(this._sessionKey(code));
+  _clearSession(code) {
+    if (code) sessionStorage.removeItem(`${SESSION_PLAYER_PREFIX}${code}`);
+    sessionStorage.removeItem(ACTIVE_SESSION_KEY);
   }
 
   /* ---- Demo storage helpers ---- */
@@ -95,49 +120,151 @@ export class RoomManager {
     this._emitEvent(event);
   }
 
+  /* ---- Presence & Host Migration ---- */
+  _startPresence(code, pid) {
+    this._stopPresence();
+    if (this.useFirebase) {
+      const pRef = ref(this.db, `rooms/${code}/players/${pid}`);
+      this.disconnectRef = onDisconnect(pRef);
+      this.disconnectRef.update({
+        online: false,
+        lastSeen: serverTimestamp()
+      }).catch(() => {});
+
+      const beat = () => {
+        if (this.roomCode !== code || this.playerId !== pid) return;
+        update(pRef, { online: true, lastSeen: serverTimestamp() }).catch(() => {});
+      };
+      beat();
+      this.heartbeatTimer = setInterval(beat, HEARTBEAT_MS);
+    } else {
+      const beat = () => {
+        if (this.roomCode !== code || this.playerId !== pid) return;
+        const room = this._demoRead(code);
+        if (!room || !room.players?.[pid]) return;
+        room.players[pid].online = true;
+        room.players[pid].lastSeen = Date.now();
+        this._demoWrite(code, room);
+      };
+      beat();
+      this.heartbeatTimer = setInterval(beat, HEARTBEAT_MS);
+    }
+
+    this.hostMonitorTimer = setInterval(() => this._checkHostMigration(), 3000);
+  }
+
+  _stopPresence() {
+    if (this.heartbeatTimer) {
+      clearInterval(this.heartbeatTimer);
+      this.heartbeatTimer = null;
+    }
+    if (this.hostMonitorTimer) {
+      clearInterval(this.hostMonitorTimer);
+      this.hostMonitorTimer = null;
+    }
+    if (this.disconnectRef) {
+      this.disconnectRef.cancel().catch(() => {});
+      this.disconnectRef = null;
+    }
+  }
+
+  async _checkHostMigration() {
+    if (!this.roomCode || !this.latestRoom) return;
+    const room = this.latestRoom;
+    const players = Object.values(room.players || {});
+    if (players.length === 0) return;
+
+    const currentHost = room.players?.[room.hostId];
+    const now = this.getServerNow();
+    const hostOffline =
+      !currentHost ||
+      (currentHost.online === false && now - (currentHost.lastSeen || 0) > HOST_OFFLINE_GRACE_MS) ||
+      now - (currentHost.lastSeen || 0) > HOST_OFFLINE_GRACE_MS * 2.5;
+
+    if (!hostOffline) return;
+
+    const onlineCandidates = players
+      .filter((p) => p.id !== room.hostId && p.online !== false)
+      .sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+
+    if (onlineCandidates.length === 0) return;
+    const nextHost = onlineCandidates[0];
+    // Only the elected next host performs the atomic swap to avoid contention
+    if (nextHost.id !== this.playerId) return;
+
+    if (this.useFirebase) {
+      await runTransaction(ref(this.db, `rooms/${this.roomCode}`), (curr) => {
+        if (!curr || !curr.players) return curr;
+        const h = curr.players[curr.hostId];
+        const stillOffline =
+          !h ||
+          (h.online === false && now - (h.lastSeen || 0) > HOST_OFFLINE_GRACE_MS) ||
+          now - (h.lastSeen || 0) > HOST_OFFLINE_GRACE_MS * 2.5;
+        if (!stillOffline) return;
+        const oldHostId = curr.hostId;
+        if (curr.players[oldHostId]) curr.players[oldHostId].isHost = false;
+        curr.hostId = nextHost.id;
+        if (curr.players[nextHost.id]) curr.players[nextHost.id].isHost = true;
+        return curr;
+      }).catch(() => {});
+    } else {
+      const fresh = this._demoRead(this.roomCode);
+      if (!fresh || !fresh.players?.[nextHost.id]) return;
+      if (fresh.players[fresh.hostId]) fresh.players[fresh.hostId].isHost = false;
+      fresh.hostId = nextHost.id;
+      fresh.players[nextHost.id].isHost = true;
+      this._demoWrite(this.roomCode, fresh);
+    }
+  }
+
   /* ---- Public API ---- */
   async createRoom(hostInfo, settings = {}) {
     const cleanSettings = {
-      maxPlayers: Number(settings.maxPlayers) || 6,
-      durationSec: Number(settings.durationSec) || 180,
-      maxHp: Number(settings.maxHp) || 500
+      maxPlayers: Math.min(10, Math.max(2, Number(settings.maxPlayers) || 6)),
+      durationSec: Math.min(900, Math.max(30, Number(settings.durationSec) || 180)),
+      maxHp: Math.min(2000, Math.max(100, Number(settings.maxHp) || 500))
     };
 
     let code = genRoomCode();
     if (this.useFirebase) {
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 6; i++) {
         const snap = await get(ref(this.db, `rooms/${code}`));
         if (!snap.exists()) break;
         code = genRoomCode();
       }
     } else {
-      for (let i = 0; i < 5; i++) {
+      for (let i = 0; i < 6; i++) {
         if (!this._demoRead(code)) break;
         code = genRoomCode();
       }
     }
 
     const playerId = genId('p');
-    const now = Date.now();
+    const now = this.getServerNow();
     const player = {
       id: playerId,
-      nickname: hostInfo.nickname,
+      nickname: String(hostInfo.nickname || 'Player').slice(0, 20),
       team: hostInfo.team || 'ffa',
+      shirtColor: hostInfo.shirtColor || 'red',
       hp: cleanSettings.maxHp,
       maxHp: cleanSettings.maxHp,
       kills: 0,
       deaths: 0,
+      damageDealt: 0,
       alive: true,
+      online: true,
       isHost: true,
-      joinedAt: now
+      joinedAt: now,
+      lastSeen: now,
+      spawnProtectedUntil: 0
     };
 
     const room = {
       code,
       hostId: playerId,
-      status: 'lobby', // lobby | countdown | playing | ended
+      status: 'lobby',
       countdownStart: null,
-      matchEndAt: null,
+      startTime: null,
       settings: cleanSettings,
       players: { [playerId]: player },
       createdAt: now
@@ -145,7 +272,8 @@ export class RoomManager {
 
     this.roomCode = code;
     this.playerId = playerId;
-    this._savePlayerId(code, playerId);
+    this.joinedAt = now;
+    this._saveActiveSession(code, playerId);
 
     if (this.useFirebase) {
       await set(ref(this.db, `rooms/${code}`), room);
@@ -154,10 +282,11 @@ export class RoomManager {
     }
 
     this._subscribe(code);
+    this._startPresence(code, playerId);
     return { roomCode: code, playerId, room, reconnected: false };
   }
 
-  async joinRoom(rawCode, playerInfo) {
+  async joinRoom(rawCode, playerInfo = {}) {
     const code = String(rawCode || '').trim();
     if (!/^\d{4}$/.test(code)) {
       throw new Error('Mã phòng phải gồm đúng 4 chữ số.');
@@ -173,24 +302,32 @@ export class RoomManager {
 
     const savedId = this._getSavedPlayerId(code);
     const existingPlayers = room.players || {};
+    const now = this.getServerNow();
     let playerId = null;
     let reconnected = false;
 
     if (savedId && existingPlayers[savedId]) {
-      // Auto-reconnect preserving HP, kills, deaths
+      // Seamless reconnect preserving HP, kills, deaths, damageDealt
       playerId = savedId;
       reconnected = true;
       const patch = {
-        nickname: playerInfo.nickname || existingPlayers[savedId].nickname,
-        team: playerInfo.team || existingPlayers[savedId].team
+        online: true,
+        lastSeen: this.useFirebase ? serverTimestamp() : now
       };
+      if (playerInfo.nickname) patch.nickname = String(playerInfo.nickname).slice(0, 20);
+      if (playerInfo.team) patch.team = playerInfo.team;
+      if (playerInfo.shirtColor) patch.shirtColor = playerInfo.shirtColor;
+
       if (this.useFirebase) {
         await update(ref(this.db, `rooms/${code}/players/${playerId}`), patch);
       } else {
-        room.players[playerId] = { ...existingPlayers[savedId], ...patch };
+        room.players[playerId] = { ...existingPlayers[savedId], ...patch, lastSeen: now };
         this._demoWrite(code, room);
       }
     } else {
+      if (!playerInfo.nickname) {
+        throw new Error('Vui lòng nhập Nickname trước khi vào phòng.');
+      }
       const count = Object.keys(existingPlayers).length;
       if (count >= (room.settings?.maxPlayers || 6)) {
         throw new Error('Phòng đã đầy.');
@@ -200,15 +337,20 @@ export class RoomManager {
       const maxHp = room.settings?.maxHp || 500;
       const newPlayer = {
         id: playerId,
-        nickname: playerInfo.nickname,
+        nickname: String(playerInfo.nickname).slice(0, 20),
         team: playerInfo.team || 'ffa',
+        shirtColor: playerInfo.shirtColor || 'blue',
         hp: maxHp,
         maxHp,
         kills: 0,
         deaths: 0,
+        damageDealt: 0,
         alive: true,
+        online: true,
         isHost: false,
-        joinedAt: Date.now()
+        joinedAt: now,
+        lastSeen: now,
+        spawnProtectedUntil: 0
       };
 
       if (this.useFirebase) {
@@ -221,8 +363,10 @@ export class RoomManager {
 
     this.roomCode = code;
     this.playerId = playerId;
-    this._savePlayerId(code, playerId);
+    this.joinedAt = now;
+    this._saveActiveSession(code, playerId);
     this._subscribe(code);
+    this._startPresence(code, playerId);
 
     const freshRoom = this.useFirebase
       ? (await get(ref(this.db, `rooms/${code}`))).val()
@@ -235,9 +379,9 @@ export class RoomManager {
   async updateSettings(settings) {
     if (!this.roomCode) return;
     const clean = {
-      maxPlayers: Number(settings.maxPlayers) || 6,
-      durationSec: Number(settings.durationSec) || 180,
-      maxHp: Number(settings.maxHp) || 500
+      maxPlayers: Math.min(10, Math.max(2, Number(settings.maxPlayers) || 6)),
+      durationSec: Math.min(900, Math.max(30, Number(settings.durationSec) || 180)),
+      maxHp: Math.min(2000, Math.max(100, Number(settings.maxHp) || 500))
     };
 
     if (this.useFirebase) {
@@ -262,24 +406,23 @@ export class RoomManager {
 
   async startMatch() {
     if (!this.roomCode || !this.latestRoom) return;
-    const now = Date.now();
-    const countdownMs = 3200;
-    const durationMs = (this.latestRoom.settings?.durationSec || 180) * 1000;
     const maxHp = this.latestRoom.settings?.maxHp || 500;
-    const matchEndAt = now + countdownMs + durationMs;
+    const now = this.getServerNow();
 
     if (this.useFirebase) {
       const updates = {
         [`rooms/${this.roomCode}/status`]: 'countdown',
-        [`rooms/${this.roomCode}/countdownStart`]: now,
-        [`rooms/${this.roomCode}/matchEndAt`]: matchEndAt
+        [`rooms/${this.roomCode}/countdownStart`]: serverTimestamp(),
+        [`rooms/${this.roomCode}/startTime`]: null
       };
       Object.keys(this.latestRoom.players || {}).forEach((pid) => {
         updates[`rooms/${this.roomCode}/players/${pid}/hp`] = maxHp;
         updates[`rooms/${this.roomCode}/players/${pid}/maxHp`] = maxHp;
         updates[`rooms/${this.roomCode}/players/${pid}/kills`] = 0;
         updates[`rooms/${this.roomCode}/players/${pid}/deaths`] = 0;
+        updates[`rooms/${this.roomCode}/players/${pid}/damageDealt`] = 0;
         updates[`rooms/${this.roomCode}/players/${pid}/alive`] = true;
+        updates[`rooms/${this.roomCode}/players/${pid}/spawnProtectedUntil`] = 0;
       });
       await update(ref(this.db), updates);
     } else {
@@ -287,14 +430,34 @@ export class RoomManager {
       if (!room) return;
       room.status = 'countdown';
       room.countdownStart = now;
-      room.matchEndAt = matchEndAt;
+      room.startTime = null;
       Object.keys(room.players || {}).forEach((pid) => {
         room.players[pid].hp = maxHp;
         room.players[pid].maxHp = maxHp;
         room.players[pid].kills = 0;
         room.players[pid].deaths = 0;
+        room.players[pid].damageDealt = 0;
         room.players[pid].alive = true;
+        room.players[pid].spawnProtectedUntil = 0;
       });
+      this._demoWrite(this.roomCode, room);
+    }
+  }
+
+  async beginPlaying() {
+    if (!this.roomCode) return;
+    if (this.useFirebase) {
+      await runTransaction(ref(this.db, `rooms/${this.roomCode}`), (curr) => {
+        if (!curr || curr.status !== 'countdown') return curr;
+        curr.status = 'playing';
+        curr.startTime = serverTimestamp();
+        return curr;
+      }).catch(() => {});
+    } else {
+      const room = this._demoRead(this.roomCode);
+      if (!room || room.status !== 'countdown') return;
+      room.status = 'playing';
+      room.startTime = Date.now();
       this._demoWrite(this.roomCode, room);
     }
   }
@@ -324,44 +487,179 @@ export class RoomManager {
   }
 
   /**
-   * Sends a hit event. When targetId is omitted, selects an alive opponent
-   * (respecting team mode) so real-world AR shots without QR tags still sync cleanly.
+   * Resolves target opponent for real-world AR hit:
+   * - 1v1: guaranteed exact opponent.
+   * - 3+ players: matches HSV detectedShirtColor against alive online opponents first,
+   *   then falls back gracefully to alive online opponents.
    */
-  async sendHitEvent({ targetId = null, damage, isHeadshot, attackerName }) {
-    if (!this.roomCode || !this.latestRoom) return null;
+  resolveTargetId(detectedShirtColor = null) {
+    if (!this.latestRoom) return null;
     const me = this.latestRoom.players?.[this.playerId];
     if (!me) return null;
 
-    let resolvedTargetId = targetId;
-    if (!resolvedTargetId) {
-      const candidates = Object.values(this.latestRoom.players || {}).filter((p) => {
-        if (p.id === this.playerId || !p.alive) return false;
-        if (me.team !== 'ffa' && p.team === me.team) return false;
-        return true;
+    const allOpponents = Object.values(this.latestRoom.players || {}).filter((p) => {
+      if (p.id === this.playerId) return false;
+      if (me.team !== 'ffa' && p.team === me.team) return false;
+      return true;
+    });
+
+    if (allOpponents.length === 1) {
+      return allOpponents[0].alive ? allOpponents[0].id : null;
+    }
+
+    const aliveOnline = allOpponents.filter((p) => p.alive && p.online !== false);
+    const pool = aliveOnline.length > 0 ? aliveOnline : allOpponents.filter((p) => p.alive);
+    if (pool.length === 0) return null;
+
+    if (detectedShirtColor) {
+      const colorMatches = pool.filter((p) => p.shirtColor === detectedShirtColor);
+      if (colorMatches.length > 0) {
+        return colorMatches[Math.floor(Math.random() * colorMatches.length)].id;
+      }
+    }
+
+    return pool[Math.floor(Math.random() * pool.length)].id;
+  }
+
+  /**
+   * Applies combat damage atomically via Firebase runTransaction so simultaneous hits
+   * never overwrite HP or double-count kills.
+   */
+  async sendHitEvent({ targetId = null, detectedShirtColor = null, damage, isHeadshot, attackerName }) {
+    if (!this.roomCode || !this.latestRoom) return { applied: false, reason: 'no_room' };
+    const me = this.latestRoom.players?.[this.playerId];
+    if (!me || !me.alive) return { applied: false, reason: 'attacker_dead' };
+
+    const safeDamage = Math.min(100, Math.max(1, Math.round(Number(damage) || 0)));
+    const resolvedTargetId = targetId || this.resolveTargetId(detectedShirtColor);
+    if (!resolvedTargetId) return { applied: false, reason: 'no_target' };
+
+    const now = this.getServerNow();
+    let outcome = {
+      applied: false,
+      killed: false,
+      protected: false,
+      targetId: resolvedTargetId,
+      targetName: this.latestRoom.players?.[resolvedTargetId]?.nickname || 'Đối thủ'
+    };
+
+    if (this.useFirebase) {
+      const txResult = await runTransaction(ref(this.db, `rooms/${this.roomCode}/players`), (players) => {
+        if (!players || !players[resolvedTargetId]) return;
+        const target = players[resolvedTargetId];
+        if (!target.alive) {
+          outcome.applied = false;
+          return;
+        }
+        if ((target.spawnProtectedUntil || 0) > now) {
+          outcome.protected = true;
+          return;
+        }
+
+        const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - safeDamage);
+        target.hp = nextHp;
+        outcome.applied = true;
+        outcome.targetName = target.nickname || outcome.targetName;
+
+        if (players[this.playerId]) {
+          players[this.playerId].damageDealt = (players[this.playerId].damageDealt || 0) + safeDamage;
+        }
+
+        if (nextHp <= 0) {
+          target.alive = false;
+          target.deaths = (target.deaths || 0) + 1;
+          outcome.killed = true;
+          if (players[this.playerId]) {
+            players[this.playerId].kills = (players[this.playerId].kills || 0) + 1;
+          }
+        }
+        return players;
       });
-      if (candidates.length === 0) return null;
-      // Pick opponent with lowest HP or random
-      const pick = candidates[Math.floor(Math.random() * candidates.length)];
-      resolvedTargetId = pick.id;
+
+      if (!txResult.committed || !outcome.applied) {
+        return outcome;
+      }
+    } else {
+      const room = this._demoRead(this.roomCode);
+      const target = room?.players?.[resolvedTargetId];
+      if (!target || !target.alive) return outcome;
+      if ((target.spawnProtectedUntil || 0) > now) {
+        outcome.protected = true;
+        return outcome;
+      }
+      const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - safeDamage);
+      target.hp = nextHp;
+      outcome.applied = true;
+      outcome.targetName = target.nickname || outcome.targetName;
+      if (room.players[this.playerId]) {
+        room.players[this.playerId].damageDealt = (room.players[this.playerId].damageDealt || 0) + safeDamage;
+      }
+      if (nextHp <= 0) {
+        target.alive = false;
+        target.deaths = (target.deaths || 0) + 1;
+        outcome.killed = true;
+        if (room.players[this.playerId]) {
+          room.players[this.playerId].kills = (room.players[this.playerId].kills || 0) + 1;
+        }
+      }
+      this._demoWrite(this.roomCode, room);
     }
 
     const event = {
       id: genId('ev'),
-      type: 'hit',
+      type: outcome.killed ? 'kill' : 'hit',
       attackerId: this.playerId,
       attackerName: attackerName || me.nickname,
       targetId: resolvedTargetId,
-      damage,
+      targetName: outcome.targetName,
+      damage: safeDamage,
       isHeadshot: !!isHeadshot,
-      createdAt: Date.now()
+      createdAt: now
     };
 
     if (this.useFirebase) {
-      await push(ref(this.db, `rooms/${this.roomCode}/events`), event);
+      await push(ref(this.db, `rooms/${this.roomCode}/events`), event).catch(() => {});
     } else {
       this._demoEmitEvent(this.roomCode, event);
     }
-    return event;
+
+    return { ...outcome, event };
+  }
+
+  /**
+   * Atomic heal via runTransaction so heal never conflicts with simultaneous incoming shots.
+   */
+  async applyHeal(amount) {
+    if (!this.roomCode || !this.playerId) return null;
+    if (this.useFirebase) {
+      let newHp = null;
+      await runTransaction(ref(this.db, `rooms/${this.roomCode}/players/${this.playerId}`), (p) => {
+        if (!p || !p.alive) return;
+        const maxHp = p.maxHp || 500;
+        p.hp = Math.min(maxHp, (p.hp || 0) + amount);
+        newHp = p.hp;
+        return p;
+      });
+      return newHp;
+    }
+    const room = this._demoRead(this.roomCode);
+    const p = room?.players?.[this.playerId];
+    if (!p || !p.alive) return null;
+    p.hp = Math.min(p.maxHp || 500, (p.hp || 0) + amount);
+    this._demoWrite(this.roomCode, room);
+    return p.hp;
+  }
+
+  async respawnPlayer(protectionMs = 3000) {
+    if (!this.roomCode || !this.playerId) return;
+    const maxHp = this.latestRoom?.settings?.maxHp || 500;
+    const protectUntil = this.getServerNow() + protectionMs;
+    await this.updatePlayerState({
+      hp: maxHp,
+      alive: true,
+      spawnProtectedUntil: protectUntil
+    });
+    return { hp: maxHp, spawnProtectedUntil: protectUntil };
   }
 
   async returnToLobby() {
@@ -371,11 +669,12 @@ export class RoomManager {
       const updates = {
         [`rooms/${this.roomCode}/status`]: 'lobby',
         [`rooms/${this.roomCode}/countdownStart`]: null,
-        [`rooms/${this.roomCode}/matchEndAt`]: null
+        [`rooms/${this.roomCode}/startTime`]: null
       };
       Object.keys(this.latestRoom?.players || {}).forEach((pid) => {
         updates[`rooms/${this.roomCode}/players/${pid}/hp`] = maxHp;
         updates[`rooms/${this.roomCode}/players/${pid}/alive`] = true;
+        updates[`rooms/${this.roomCode}/players/${pid}/spawnProtectedUntil`] = 0;
       });
       await update(ref(this.db), updates);
     } else {
@@ -383,10 +682,11 @@ export class RoomManager {
       if (!room) return;
       room.status = 'lobby';
       room.countdownStart = null;
-      room.matchEndAt = null;
+      room.startTime = null;
       Object.keys(room.players || {}).forEach((pid) => {
         room.players[pid].hp = maxHp;
         room.players[pid].alive = true;
+        room.players[pid].spawnProtectedUntil = 0;
       });
       this._demoWrite(this.roomCode, room);
     }
@@ -395,13 +695,14 @@ export class RoomManager {
   async leaveRoom() {
     const code = this.roomCode;
     const pid = this.playerId;
+    this._stopPresence();
     this._unsubscribe();
     this.roomCode = null;
     this.playerId = null;
     this.latestRoom = null;
+    this._clearSession(code);
 
     if (!code || !pid) return;
-    this._clearPlayerId(code);
 
     if (this.useFirebase) {
       await remove(ref(this.db, `rooms/${code}/players/${pid}`)).catch(() => {});
@@ -409,11 +710,12 @@ export class RoomManager {
       const room = this._demoRead(code);
       if (room && room.players) {
         delete room.players[pid];
-        if (Object.keys(room.players).length === 0) {
+        const remainingIds = Object.keys(room.players);
+        if (remainingIds.length === 0) {
           localStorage.removeItem(`${DEMO_PREFIX}${code}`);
         } else {
           if (room.hostId === pid) {
-            const nextHost = Object.keys(room.players)[0];
+            const nextHost = remainingIds[0];
             room.hostId = nextHost;
             room.players[nextHost].isHost = true;
           }
@@ -440,8 +742,9 @@ export class RoomManager {
 
   _emitEvent(event) {
     if (!event || !event.id || this.seenEvents.has(event.id)) return;
+    if ((event.createdAt || 0) < this.joinedAt - 1000) return;
     this.seenEvents.add(event.id);
-    if (this.seenEvents.size > 200) {
+    if (this.seenEvents.size > 250) {
       const first = this.seenEvents.values().next().value;
       this.seenEvents.delete(first);
     }
@@ -460,17 +763,20 @@ export class RoomManager {
   _subscribe(code) {
     this._unsubscribe();
     this.seenEvents.clear();
-    const joinCutoff = Date.now() - 2500;
+    const listenFrom = this.joinedAt;
 
     if (this.useFirebase) {
       const unsubRoom = onValue(ref(this.db, `rooms/${code}`), (snap) => {
         if (snap.exists()) this._emitRoom(snap.val());
       });
-      const unsubEvents = onChildAdded(ref(this.db, `rooms/${code}/events`), (snap) => {
+      const eventsQuery = query(
+        ref(this.db, `rooms/${code}/events`),
+        orderByChild('createdAt'),
+        startAt(listenFrom)
+      );
+      const unsubEvents = onChildAdded(eventsQuery, (snap) => {
         const ev = snap.val();
-        if (ev && (ev.createdAt || 0) >= joinCutoff) {
-          this._emitEvent(ev);
-        }
+        if (ev) this._emitEvent(ev);
       });
       this.unsubscribers.push(unsubRoom, unsubEvents);
     } else {

@@ -6,12 +6,22 @@ import { CombatHud } from './modules/combatHud.js';
 
 const NICKNAME_KEY = 'ar_fps_nickname';
 const TEAM_KEY = 'ar_fps_team';
+const SHIRT_KEY = 'ar_fps_shirt_color';
 
 const TEAM_LABELS = {
   ffa: 'FFA',
   red: 'Đỏ',
   blue: 'Xanh',
   green: 'Lục'
+};
+
+const SHIRT_LABELS = {
+  red: 'Đỏ',
+  blue: 'Xanh',
+  green: 'Lục',
+  yellow: 'Vàng',
+  white: 'Trắng',
+  black: 'Đen'
 };
 
 const roomManager = new RoomManager();
@@ -30,7 +40,6 @@ const combatHud = new CombatHud({
   onStatsUpdate: () => renderScoreboard()
 });
 
-// UI Elements
 const screens = {
   entry: document.getElementById('screen-entry'),
   lobby: document.getElementById('screen-lobby'),
@@ -43,6 +52,7 @@ const el = {
   roomCodeInput: document.getElementById('input-room-code'),
   entryError: document.getElementById('entry-error'),
   teamChips: Array.from(document.querySelectorAll('.team-chip')),
+  shirtChips: Array.from(document.querySelectorAll('.shirt-chip')),
   btnCreate: document.getElementById('btn-create-room'),
   btnJoin: document.getElementById('btn-join-room'),
   lobbyCode: document.getElementById('lobby-room-code'),
@@ -85,6 +95,7 @@ const el = {
 };
 
 let selectedTeam = localStorage.getItem(TEAM_KEY) || 'ffa';
+let selectedShirt = localStorage.getItem(SHIRT_KEY) || 'red';
 let activeScreen = 'entry';
 let countdownInterval = null;
 let matchTimerInterval = null;
@@ -92,6 +103,8 @@ let toastTimeout = null;
 let cameraReady = false;
 let currentStatus = 'lobby';
 let boxesVisible = true;
+let wakeLockSentinel = null;
+let aiPreloadStarted = false;
 
 function showScreen(name) {
   activeScreen = name;
@@ -99,6 +112,12 @@ function showScreen(name) {
     sec.classList.toggle('active', key === name);
   });
   document.body.classList.toggle('require-landscape', name === 'game');
+  updateOrientationOverlay();
+}
+
+function updateOrientationOverlay() {
+  const isPortrait = window.innerHeight > window.innerWidth;
+  document.body.classList.toggle('is-portrait', isPortrait);
 }
 
 function showToast(msg, duration = 2600) {
@@ -116,7 +135,7 @@ function formatClock(sec) {
 }
 
 function getValidatedProfile() {
-  const nickname = el.nickname.value.trim();
+  const nickname = el.nickname.value.trim().slice(0, 20);
   if (!nickname) {
     el.entryError.textContent = 'Vui lòng nhập Nickname trước khi vào phòng.';
     el.entryError.classList.remove('hidden');
@@ -126,7 +145,8 @@ function getValidatedProfile() {
   el.entryError.classList.add('hidden');
   localStorage.setItem(NICKNAME_KEY, nickname);
   localStorage.setItem(TEAM_KEY, selectedTeam);
-  return { nickname, team: selectedTeam };
+  localStorage.setItem(SHIRT_KEY, selectedShirt);
+  return { nickname, team: selectedTeam, shirtColor: selectedShirt };
 }
 
 async function lockLandscape() {
@@ -134,12 +154,42 @@ async function lockLandscape() {
     if (document.documentElement.requestFullscreen && !document.fullscreenElement) {
       await document.documentElement.requestFullscreen().catch(() => {});
     }
-    if (screen.orientation && screen.orientation.lock) {
+  } catch {
+    // Unsupported fullscreen on some iOS Safari views
+  }
+  try {
+    if (screen.orientation && typeof screen.orientation.lock === 'function') {
       await screen.orientation.lock('landscape').catch(() => {});
     }
   } catch {
-    // Graceful fallback when unsupported (e.g., iOS Safari)
+    // iOS Safari does not support orientation lock
   }
+}
+
+async function requestWakeLock() {
+  try {
+    if ('wakeLock' in navigator && document.visibilityState === 'visible') {
+      wakeLockSentinel = await navigator.wakeLock.request('screen');
+      wakeLockSentinel.addEventListener('release', () => {
+        wakeLockSentinel = null;
+      });
+    }
+  } catch {
+    // Ignored when battery saver blocks wakeLock
+  }
+}
+
+function releaseWakeLock() {
+  if (wakeLockSentinel) {
+    wakeLockSentinel.release().catch(() => {});
+    wakeLockSentinel = null;
+  }
+}
+
+function preloadAIInBackground() {
+  if (aiPreloadStarted) return;
+  aiPreloadStarted = true;
+  cameraAI.loadModel().catch(() => {});
 }
 
 async function renderInviteQR(code) {
@@ -156,9 +206,21 @@ async function renderInviteQR(code) {
   return url;
 }
 
+function escapeHtml(str) {
+  return String(str || '').replace(/[&<>"']/g, (ch) => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+  })[ch]);
+}
+
 function renderLobby(room) {
   if (!room) return;
-  const players = Object.values(room.players || {}).sort((a, b) => (a.joinedAt || 0) - (b.joinedAt || 0));
+  const players = Object.values(room.players || {}).sort(
+    (a, b) => (a.joinedAt || 0) - (b.joinedAt || 0)
+  );
   const isHost = room.hostId === roomManager.playerId;
 
   el.lobbyCode.textContent = room.code;
@@ -178,16 +240,17 @@ function renderLobby(room) {
   el.playerList.innerHTML = '';
   players.forEach((p) => {
     const li = document.createElement('li');
-    li.className = 'player-item';
+    li.className = `player-item${p.online === false ? ' offline' : ''}`;
     li.innerHTML = `
       <span class="player-meta">
-        <span class="dot dot-${p.team || 'ffa'}"></span>
+        <span class="swatch sw-${p.shirtColor || 'red'}" title="Áo ${SHIRT_LABELS[p.shirtColor] || 'Đỏ'}"></span>
         <span>${escapeHtml(p.nickname)}</span>
         ${p.id === roomManager.playerId ? '<span class="badge-you">BẠN</span>' : ''}
+        ${p.online === false ? '<span class="badge-offline">OFFLINE</span>' : ''}
       </span>
       <span class="player-meta">
         ${p.isHost ? '<span class="badge-host">HOST</span>' : ''}
-        <small style="color:var(--text-muted)">${TEAM_LABELS[p.team] || 'FFA'}</small>
+        <small style="color:var(--text-muted)">${TEAM_LABELS[p.team] || 'FFA'} · Áo ${SHIRT_LABELS[p.shirtColor] || 'Đỏ'}</small>
       </span>
     `;
     el.playerList.appendChild(li);
@@ -201,7 +264,10 @@ function renderScoreboard(titleOverride = null, showBackLobby = false) {
   el.btnBackLobby.classList.toggle('hidden', !showBackLobby);
 
   const players = Object.values(room.players || {}).sort(
-    (a, b) => (b.kills || 0) - (a.kills || 0) || (a.deaths || 0) - (b.deaths || 0)
+    (a, b) =>
+      (b.kills || 0) - (a.kills || 0) ||
+      (b.damageDealt || 0) - (a.damageDealt || 0) ||
+      (a.deaths || 0) - (b.deaths || 0)
   );
   el.scoreboardBody.innerHTML = '';
   players.forEach((p, idx) => {
@@ -211,23 +277,14 @@ function renderScoreboard(titleOverride = null, showBackLobby = false) {
       <td style="text-align:left;font-weight:700">${escapeHtml(p.nickname)}${
         p.id === roomManager.playerId ? ' <small style="color:var(--accent-cyan)">(Bạn)</small>' : ''
       }</td>
-      <td><span class="dot dot-${p.team || 'ffa'}"></span> ${TEAM_LABELS[p.team] || 'FFA'}</td>
+      <td><span class="swatch sw-${p.shirtColor || 'red'}"></span> ${TEAM_LABELS[p.team] || 'FFA'}</td>
       <td style="color:#4ade80;font-weight:800">${p.kills || 0}</td>
       <td style="color:#fb7185;font-weight:800">${p.deaths || 0}</td>
+      <td style="color:var(--accent-gold);font-weight:700">${p.damageDealt || 0}</td>
       <td>${p.hp ?? 0}</td>
     `;
     el.scoreboardBody.appendChild(tr);
   });
-}
-
-function escapeHtml(str) {
-  return String(str || '').replace(/[&<>"']/g, (ch) => ({
-    '&': '&amp;',
-    '<': '&lt;',
-    '>': '&gt;',
-    '"': '&quot;',
-    "'": '&#39;'
-  })[ch]);
 }
 
 async function initGameCameraAndAI() {
@@ -242,6 +299,14 @@ async function initGameCameraAndAI() {
     cameraAI.startDetectionLoop();
     cameraAI.loadModel().catch(() => {});
   } catch (err) {
+    // Automatically enable Mock Camera if device has no camera hardware
+    if (/Không tìm thấy camera/i.test(err.message)) {
+      cameraAI.enablePracticeMode();
+      cameraAI.startDetectionLoop();
+      cameraReady = true;
+      showToast('Không có camera — Đã bật Chế độ luyện tập (Mock Camera)');
+      return;
+    }
     el.cameraErrorMsg.textContent = err.message;
     el.cameraErrorModal.classList.remove('hidden');
   }
@@ -262,21 +327,21 @@ function enterCountdownAndPlay(room) {
   stopMatchTimers();
   showScreen('game');
   lockLandscape();
+  requestWakeLock();
   el.scoreboardModal.classList.add('hidden');
   el.pauseModal.classList.add('hidden');
 
   const maxHp = room.settings?.maxHp || 500;
   combatHud.resetForMatch(maxHp);
   combatHud.setEnabled(false);
-
-  // Start rear camera immediately so stream is ready when countdown finishes
   initGameCameraAndAI();
 
   let lastCount = -1;
   el.countdownOverlay.classList.remove('hidden');
 
   countdownInterval = setInterval(() => {
-    const elapsed = Date.now() - (room.countdownStart || Date.now());
+    const startMs = room.countdownStart || roomManager.getServerNow();
+    const elapsed = roomManager.getServerNow() - startMs;
     const remSec = Math.ceil((3000 - elapsed) / 1000);
 
     if (remSec > 0) {
@@ -299,24 +364,33 @@ function enterCountdownAndPlay(room) {
       }, 420);
 
       if (room.hostId === roomManager.playerId && room.status === 'countdown') {
-        roomManager.setRoomStatus('playing');
+        roomManager.beginPlaying();
       }
-      startMatchClock(room.matchEndAt || Date.now() + (room.settings?.durationSec || 180) * 1000);
+      startMatchClock(room);
     }
   }, 120);
 }
 
-function startMatchClock(matchEndAt) {
+/**
+ * Synchronized match timer based on serverTimestamp `startTime` + `serverTimeOffset`.
+ */
+function startMatchClock(room) {
   if (matchTimerInterval) clearInterval(matchTimerInterval);
   const updateClock = () => {
-    const leftSec = Math.max(0, Math.ceil((matchEndAt - Date.now()) / 1000));
-    el.hudTimer.textContent = formatClock(leftSec);
-    el.hudTimer.classList.toggle('urgent', leftSec <= 20);
-    if (leftSec <= 0) {
+    const latest = roomManager.latestRoom || room;
+    const durationSec = latest.settings?.durationSec || 180;
+    const startTime = latest.startTime || roomManager.getServerNow();
+    const remaining = Math.max(
+      0,
+      Math.ceil(durationSec - (roomManager.getServerNow() - startTime) / 1000)
+    );
+    el.hudTimer.textContent = formatClock(remaining);
+    el.hudTimer.classList.toggle('urgent', remaining <= 20);
+    if (remaining <= 0) {
       clearInterval(matchTimerInterval);
       matchTimerInterval = null;
       combatHud.setEnabled(false);
-      if (roomManager.latestRoom?.hostId === roomManager.playerId) {
+      if (latest.hostId === roomManager.playerId && latest.status === 'playing') {
         roomManager.setRoomStatus('ended');
       }
       renderScoreboard('HẾT GIỜ — KẾT QUẢ TRẬN ĐẤU', true);
@@ -338,9 +412,12 @@ function handleRoomUpdate(room) {
     combatHud.clearTimers();
     cameraAI.stopCamera();
     cameraReady = false;
+    releaseWakeLock();
     el.scoreboardModal.classList.add('hidden');
     el.pauseModal.classList.add('hidden');
+    el.countdownOverlay.classList.add('hidden');
     renderLobby(room);
+    preloadAIInBackground();
     if (activeScreen !== 'lobby') {
       showScreen('lobby');
       renderInviteQR(room.code);
@@ -350,49 +427,66 @@ function handleRoomUpdate(room) {
   } else if (room.status === 'playing') {
     const me = room.players?.[roomManager.playerId];
     if (activeScreen !== 'game') {
-      // Direct reconnect into ongoing match
+      // Seamless reconnect into ongoing match
       showScreen('game');
       lockLandscape();
+      requestWakeLock();
       combatHud.resetForMatch(room.settings?.maxHp || 500);
       if (me) combatHud.syncLocalPlayer(me);
       combatHud.setEnabled(true);
       initGameCameraAndAI();
-      startMatchClock(room.matchEndAt || Date.now() + 60000);
-    } else if (me) {
-      combatHud.syncLocalPlayer(me);
+      startMatchClock(room);
+    } else {
+      if (me) combatHud.syncLocalPlayer(me);
+      if (prevStatus !== 'playing') startMatchClock(room);
     }
   } else if (room.status === 'ended') {
     stopMatchTimers();
     combatHud.setEnabled(false);
+    releaseWakeLock();
     renderScoreboard('HẾT GIỜ — KẾT QUẢ TRẬN ĐẤU', true);
     el.scoreboardModal.classList.remove('hidden');
   }
 }
 
 function handleHitEvent(event) {
-  if (event.type !== 'hit') return;
-  const room = roomManager.latestRoom;
-  if (!room) return;
-  const target = room.players?.[event.targetId];
+  if (event.type !== 'hit' && event.type !== 'kill') return;
   if (event.targetId === roomManager.playerId) {
     combatHud.handleIncomingHit(event);
-  } else if (event.attackerId === roomManager.playerId && target) {
+  } else if (event.type === 'kill') {
+    const tag = event.isHeadshot ? ' (HEADSHOT)' : '';
+    combatHud.addKillFeed(`${event.attackerName} hạ ${event.targetName || 'đối thủ'}${tag}`);
+  } else if (event.attackerId === roomManager.playerId) {
     combatHud.addKillFeed(
-      `Bạn bắn trúng ${target.nickname} (-${event.damage}${event.isHeadshot ? ' CRIT!' : ''})`
+      `Trúng ${event.targetName || 'đối thủ'} -${event.damage}${event.isHeadshot ? ' CRIT!' : ''}`
     );
   }
 }
 
 function bindEvents() {
-  // Register SW
   if ('serviceWorker' in navigator) {
     window.addEventListener('load', () => {
       navigator.serviceWorker.register('/sw.js').catch(() => {});
     });
   }
 
-  // Unlock Web Audio on first tap
-  document.addEventListener('pointerdown', () => audioManager.unlock(), { once: true });
+  // Unlock AudioContext on first user interaction (iOS Safari requirement)
+  const unlockOnce = () => audioManager.unlock();
+  ['touchstart', 'pointerdown', 'click'].forEach((evt) => {
+    document.addEventListener(evt, unlockOnce, { once: true, passive: true });
+  });
+
+  // Pause AI inference when tab hidden / screen locked; re-acquire WakeLock on return
+  document.addEventListener('visibilitychange', () => {
+    const hidden = document.hidden;
+    cameraAI.setTabHidden(hidden);
+    if (!hidden && activeScreen === 'game') {
+      requestWakeLock();
+    }
+  });
+
+  window.addEventListener('resize', updateOrientationOverlay);
+  window.addEventListener('orientationchange', updateOrientationOverlay);
 
   // Team selector
   el.teamChips.forEach((chip) => {
@@ -400,6 +494,15 @@ function bindEvents() {
     chip.addEventListener('click', () => {
       selectedTeam = chip.dataset.team;
       el.teamChips.forEach((c) => c.classList.toggle('active', c === chip));
+    });
+  });
+
+  // Shirt color selector
+  el.shirtChips.forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.shirt === selectedShirt);
+    chip.addEventListener('click', () => {
+      selectedShirt = chip.dataset.shirt;
+      el.shirtChips.forEach((c) => c.classList.toggle('active', c === chip));
     });
   });
 
@@ -416,6 +519,7 @@ function bindEvents() {
       });
       renderLobby(room);
       showScreen('lobby');
+      preloadAIInBackground();
       await renderInviteQR(room.code);
       showToast(`Đã tạo phòng ${room.code}`);
     } catch (err) {
@@ -434,6 +538,7 @@ function bindEvents() {
     el.btnJoin.disabled = true;
     try {
       const { room, reconnected } = await roomManager.joinRoom(code, profile);
+      currentStatus = '';
       handleRoomUpdate(room);
       if (room.status === 'lobby') {
         await renderInviteQR(room.code);
@@ -490,6 +595,7 @@ function bindEvents() {
   // Leave room
   el.btnLeave.addEventListener('click', async () => {
     await roomManager.leaveRoom();
+    releaseWakeLock();
     currentStatus = 'lobby';
     showScreen('entry');
   });
@@ -512,7 +618,7 @@ function bindEvents() {
   el.btnToggleBoxes.addEventListener('click', () => {
     boxesVisible = !boxesVisible;
     cameraAI.setShowBoxes(boxesVisible);
-    el.btnToggleBoxes.textContent = `Khung AI: ${boxesVisible ? 'BẬT' : 'TẮT'}`;
+    el.btnToggleBoxes.textContent = `Debug Hitbox: ${boxesVisible ? 'BẬT' : 'TẮT'}`;
   });
   el.btnExitMatch.addEventListener('click', async () => {
     stopMatchTimers();
@@ -520,6 +626,7 @@ function bindEvents() {
     combatHud.clearTimers();
     cameraAI.stopCamera();
     cameraReady = false;
+    releaseWakeLock();
     el.pauseModal.classList.add('hidden');
     await roomManager.leaveRoom();
     currentStatus = 'lobby';
@@ -530,8 +637,9 @@ function bindEvents() {
   el.btnRetryCam.addEventListener('click', () => initGameCameraAndAI());
   el.btnContinueNoCam.addEventListener('click', () => {
     el.cameraErrorModal.classList.add('hidden');
-    cameraAI.enableNoCameraMode();
+    cameraAI.enablePracticeMode();
     cameraAI.startDetectionLoop();
+    cameraReady = true;
   });
 
   // Scoreboard
@@ -547,30 +655,47 @@ function bindEvents() {
     document.body.classList.add('rotate-dismissed');
   });
 
-  // Subscribe room & hit events
   roomManager.onRoomChange(handleRoomUpdate);
   roomManager.onHitEvent(handleHitEvent);
 }
 
-function bootstrap() {
-  // Restore saved nickname
+async function bootstrap() {
   const savedNick = localStorage.getItem(NICKNAME_KEY);
   if (savedNick) el.nickname.value = savedNick;
 
-  // Show demo badge if Firebase not configured
   if (roomManager.getModeLabel() === 'demo') {
     el.backendBadge.classList.remove('hidden');
   }
 
-  // Handle ?room=XXXX invite link
+  bindEvents();
+  updateOrientationOverlay();
+
+  // Auto-reconnect if player refreshed (F5) during an active room/match
   const params = new URLSearchParams(window.location.search);
   const invitedCode = params.get('room');
+  const savedSession = roomManager.getActiveSession();
+
+  if (savedSession?.roomCode && (!invitedCode || invitedCode === savedSession.roomCode)) {
+    try {
+      const { room } = await roomManager.joinRoom(savedSession.roomCode, {
+        nickname: savedNick || undefined,
+        team: selectedTeam,
+        shirtColor: selectedShirt
+      });
+      currentStatus = '';
+      handleRoomUpdate(room);
+      if (room.status === 'lobby') await renderInviteQR(room.code);
+      showToast(`Đã khôi phục kết nối phòng ${room.code}`);
+      return;
+    } catch {
+      // Room no longer exists; fall through to Entry screen
+    }
+  }
+
   if (invitedCode && /^\d{4}$/.test(invitedCode)) {
     el.roomCodeInput.value = invitedCode;
     showToast(`Đã điền mã phòng mời: ${invitedCode}`);
   }
-
-  bindEvents();
 }
 
 bootstrap();

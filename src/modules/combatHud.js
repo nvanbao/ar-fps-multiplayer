@@ -2,18 +2,29 @@ import { audioManager } from './audioManager.js';
 
 const MAX_AMMO = 21;
 const RELOAD_MS = 1400;
-const FIRE_COOLDOWN_MS = 145;
+const FIRE_COOLDOWN_MS = 160;
 const HEAL_AMOUNT = 150;
 const HEAL_COOLDOWN_SEC = 15;
 const RESPAWN_SEC = 5;
+const SPAWN_PROTECT_MS = 3000;
 
 function randInt(min, max) {
   return Math.floor(min + Math.random() * (max - min + 1));
 }
 
+function safeVibrate(pattern) {
+  try {
+    if (typeof navigator !== 'undefined' && typeof navigator.vibrate === 'function') {
+      navigator.vibrate(pattern);
+    }
+  } catch {
+    // Ignored on iOS Safari / unsupported browsers
+  }
+}
+
 /**
- * Handles in-game HUD, weapon ammo/recoil/reload, AIM zoom, Heal skill,
- * floating damage numbers, hitmarker, damage vignette & respawn timer.
+ * Handles in-game HUD, strict client fireRate/reload/dead locks, AIM zoom,
+ * Heal skill (atomic), 3s Spawn Protection, floating damage, hitmarker, kill feed.
  */
 export class CombatHud {
   constructor({ cameraAI, roomManager, onStatsUpdate }) {
@@ -24,6 +35,8 @@ export class CombatHud {
     this.el = {
       stage: document.getElementById('camera-stage'),
       vignette: document.getElementById('damage-vignette'),
+      shieldVignette: document.getElementById('shield-vignette'),
+      shieldBadge: document.getElementById('spawn-protect-badge'),
       hpFill: document.getElementById('hud-hp-fill'),
       hpText: document.getElementById('hud-hp-text'),
       ammoCur: document.getElementById('hud-ammo-cur'),
@@ -35,6 +48,7 @@ export class CombatHud {
       floatLayer: document.getElementById('floating-damage-layer'),
       weaponRig: document.getElementById('weapon-rig'),
       muzzleFlash: document.getElementById('muzzle-flash'),
+      btnFire: document.getElementById('btn-fire'),
       btnAim: document.getElementById('btn-aim'),
       btnHeal: document.getElementById('btn-heal'),
       healBadge: document.getElementById('heal-cooldown'),
@@ -55,10 +69,12 @@ export class CombatHud {
     this.kills = 0;
     this.deaths = 0;
     this.alive = true;
+    this.spawnProtectedUntil = 0;
     this.healRemaining = 0;
     this.healInterval = null;
     this.respawnInterval = null;
     this.reloadTimeout = null;
+    this.shieldTimeout = null;
     this.enabled = false;
   }
 
@@ -71,6 +87,7 @@ export class CombatHud {
     this.alive = true;
     this.reloading = false;
     this.aiming = false;
+    this.spawnProtectedUntil = 0;
     this.healRemaining = 0;
     this.clearTimers();
 
@@ -81,15 +98,25 @@ export class CombatHud {
     this.el.healBadge.classList.add('hidden');
     this.el.reloadBanner.classList.add('hidden');
     this.el.respawnOverlay.classList.add('hidden');
+    this.el.shieldVignette.classList.remove('active');
+    this.el.shieldBadge.classList.add('hidden');
     this.el.killFeed.innerHTML = '';
 
+    this.cameraAI.setInferencePaused(false);
     this.renderHp();
     this.renderAmmo();
     this.renderKD();
+    this._syncFireButtonState();
   }
 
   setEnabled(enabled) {
     this.enabled = !!enabled;
+    this._syncFireButtonState();
+  }
+
+  _syncFireButtonState() {
+    if (!this.el.btnFire) return;
+    this.el.btnFire.disabled = !this.enabled || !this.alive || this.reloading;
   }
 
   syncLocalPlayer(player) {
@@ -98,10 +125,37 @@ export class CombatHud {
     this.hp = Math.max(0, Math.min(this.maxHp, player.hp ?? this.hp));
     this.kills = player.kills ?? this.kills;
     this.deaths = player.deaths ?? this.deaths;
-    this.alive = player.alive ?? this.hp > 0;
+    const nextAlive = player.alive ?? this.hp > 0;
+    const wasAlive = this.alive;
+    this.alive = nextAlive;
+    this.spawnProtectedUntil = player.spawnProtectedUntil || this.spawnProtectedUntil;
+
     this.renderHp();
     this.renderKD();
     this.el.stage.classList.toggle('dead', !this.alive);
+    this.cameraAI.setInferencePaused(!this.alive);
+    this._syncFireButtonState();
+    this._updateShieldVisual();
+
+    if (wasAlive && !nextAlive && !this.respawnInterval) {
+      this._startRespawn('Đối thủ');
+    }
+  }
+
+  _updateShieldVisual() {
+    const remaining = this.spawnProtectedUntil - this.roomManager.getServerNow();
+    if (remaining > 0 && this.alive) {
+      this.el.shieldVignette.classList.add('active');
+      this.el.shieldBadge.classList.remove('hidden');
+      clearTimeout(this.shieldTimeout);
+      this.shieldTimeout = setTimeout(() => {
+        this.el.shieldVignette.classList.remove('active');
+        this.el.shieldBadge.classList.add('hidden');
+      }, remaining);
+    } else {
+      this.el.shieldVignette.classList.remove('active');
+      this.el.shieldBadge.classList.add('hidden');
+    }
   }
 
   clearTimers() {
@@ -116,6 +170,10 @@ export class CombatHud {
     if (this.reloadTimeout) {
       clearTimeout(this.reloadTimeout);
       this.reloadTimeout = null;
+    }
+    if (this.shieldTimeout) {
+      clearTimeout(this.shieldTimeout);
+      this.shieldTimeout = null;
     }
   }
 
@@ -146,9 +204,10 @@ export class CombatHud {
   }
 
   triggerReload() {
-    if (!this.enabled || this.reloading || this.ammo >= MAX_AMMO) return;
+    if (!this.enabled || !this.alive || this.reloading || this.ammo >= MAX_AMMO) return;
     this.reloading = true;
     this.el.reloadBanner.classList.remove('hidden');
+    this._syncFireButtonState();
     audioManager.playReload();
 
     this.reloadTimeout = setTimeout(() => {
@@ -156,18 +215,27 @@ export class CombatHud {
       this.reloading = false;
       this.el.reloadBanner.classList.add('hidden');
       this.renderAmmo();
+      this._syncFireButtonState();
     }, RELOAD_MS);
   }
 
-  triggerHeal() {
+  async triggerHeal() {
     if (!this.enabled || !this.alive || this.healRemaining > 0) return;
     if (this.hp >= this.maxHp) return;
 
     audioManager.playHeal();
-    this.hp = Math.min(this.maxHp, this.hp + HEAL_AMOUNT);
-    this.renderHp();
-    this.spawnFloatingText(`+${HEAL_AMOUNT} HP`, window.innerWidth * 0.16, window.innerHeight * 0.65, false, '#4ade80');
-    this.roomManager.updatePlayerState({ hp: this.hp });
+    const updatedHp = await this.roomManager.applyHeal(HEAL_AMOUNT);
+    if (updatedHp !== null) {
+      this.hp = updatedHp;
+      this.renderHp();
+    }
+    this.spawnFloatingText(
+      `+${HEAL_AMOUNT} HP`,
+      window.innerWidth * 0.16,
+      window.innerHeight * 0.65,
+      false,
+      '#4ade80'
+    );
 
     this.healRemaining = HEAL_COOLDOWN_SEC;
     this.el.btnHeal.disabled = true;
@@ -200,13 +268,11 @@ export class CombatHud {
     this.ammo -= 1;
     this.renderAmmo();
 
-    // Firing VFX + Audio
     audioManager.playShoot();
     this._pulseClass(this.el.weaponRig, 'recoil');
     this._pulseClass(this.el.muzzleFlash, 'fire');
     this._pulseClass(this.el.crosshair, 'bloom', 110);
 
-    // Hit detection against COCO-SSD person bounding boxes
     const cx = window.innerWidth / 2;
     const cy = window.innerHeight / 2;
     const zoomScale = this.aiming ? 1.38 : 1;
@@ -214,27 +280,25 @@ export class CombatHud {
 
     if (result.hit) {
       const damage = result.isHeadshot ? randInt(60, 80) : randInt(25, 35);
-      if (result.isHeadshot) {
-        audioManager.playHeadshot();
-      } else {
-        audioManager.playHit();
-      }
-
-      this._showHitmarker(result.isHeadshot);
-      const label = result.isHeadshot ? `-${damage} CRIT!` : `-${damage}`;
-      this.spawnFloatingText(label, cx, cy - 18, result.isHeadshot);
-
-      if (navigator.vibrate) {
-        navigator.vibrate(result.isHeadshot ? 45 : 22);
-      }
-
-      // Broadcast hit to multiplayer room
-      await this.roomManager.sendHitEvent({
+      const outcome = await this.roomManager.sendHitEvent({
+        detectedShirtColor: result.shirtColor,
         damage,
         isHeadshot: result.isHeadshot
       });
+
+      if (outcome?.protected) {
+        this.spawnFloatingText('MIỄN ST (BẤT TỬ)', cx, cy - 18, false, '#38bdf8');
+      } else {
+        if (result.isHeadshot) audioManager.playHeadshot();
+        else audioManager.playHit();
+
+        this._showHitmarker(result.isHeadshot);
+        const label = result.isHeadshot ? `-${damage} CRIT!` : `-${damage}`;
+        this.spawnFloatingText(label, cx, cy - 18, result.isHeadshot);
+        safeVibrate(result.isHeadshot ? 45 : 22);
+      }
     } else if (this.cameraAI.noCameraMode) {
-      this.spawnFloatingText('MISS (Không có mục tiêu)', cx, cy - 22, false, null, true);
+      this.spawnFloatingText('TRƯỢT', cx, cy - 22, false, null, true);
     }
 
     if (this.ammo <= 0) {
@@ -243,64 +307,54 @@ export class CombatHud {
   }
 
   /**
-   * Called when this player receives a hit event from another player.
+   * Feedback when this player receives a transaction-confirmed hit event.
+   * Actual HP/alive/death numbers are already written atomically by RoomManager.
    */
   handleIncomingHit(event) {
-    if (!this.alive || !this.enabled) return;
-
+    if (!this.enabled) return;
     audioManager.playDamage();
     this._pulseClass(this.el.vignette, 'flash', 260);
-    if (navigator.vibrate) {
-      navigator.vibrate(100);
-    }
+    safeVibrate(100);
 
-    this.hp = Math.max(0, this.hp - event.damage);
-    this.renderHp();
-
-    if (this.hp <= 0) {
+    if (event.type === 'kill') {
       this.alive = false;
-      this.deaths += 1;
-      this.renderKD();
       this.el.stage.classList.add('dead');
-      this.roomManager.updatePlayerState({ hp: 0, alive: false, deaths: this.deaths });
-
-      // Credit kill to attacker in room state
-      const attacker = this.roomManager.latestRoom?.players?.[event.attackerId];
-      if (attacker) {
-        this.roomManager.updatePlayerState(
-          { kills: (attacker.kills || 0) + 1 },
-          event.attackerId
-        );
-      }
-
-      this.addKillFeed(`${event.attackerName} ⚔ Bạn${event.isHeadshot ? ' (HEADSHOT)' : ''}`);
+      this.cameraAI.setInferencePaused(true);
+      this._syncFireButtonState();
+      this.addKillFeed(`${event.attackerName} hạ bạn${event.isHeadshot ? ' (HEADSHOT)' : ''}`);
       this._startRespawn(event.attackerName);
-    } else {
-      this.roomManager.updatePlayerState({ hp: this.hp });
     }
     this.onStatsUpdate();
   }
 
   _startRespawn(killerName) {
-    if (this.respawnInterval) clearInterval(this.respawnInterval);
+    if (this.respawnInterval) return;
     let left = RESPAWN_SEC;
     this.el.respawnKiller.textContent = `Hạ bởi ${killerName} · Hồi sinh sau...`;
     this.el.respawnTimer.textContent = String(left);
     this.el.respawnOverlay.classList.remove('hidden');
 
-    this.respawnInterval = setInterval(() => {
+    this.respawnInterval = setInterval(async () => {
       left -= 1;
       if (left <= 0) {
         clearInterval(this.respawnInterval);
         this.respawnInterval = null;
         this.el.respawnOverlay.classList.add('hidden');
         this.el.stage.classList.remove('dead');
-        this.hp = this.maxHp;
         this.ammo = MAX_AMMO;
         this.alive = true;
+        const res = await this.roomManager.respawnPlayer(SPAWN_PROTECT_MS);
+        if (res) {
+          this.hp = res.hp;
+          this.spawnProtectedUntil = res.spawnProtectedUntil;
+        } else {
+          this.hp = this.maxHp;
+        }
+        this.cameraAI.setInferencePaused(false);
         this.renderHp();
         this.renderAmmo();
-        this.roomManager.updatePlayerState({ hp: this.maxHp, alive: true });
+        this._syncFireButtonState();
+        this._updateShieldVisual();
       } else {
         this.el.respawnTimer.textContent = String(left);
       }
@@ -312,10 +366,10 @@ export class CombatHud {
     item.className = 'kill-msg';
     item.textContent = text;
     this.el.killFeed.prepend(item);
-    while (this.el.killFeed.children.length > 4) {
+    while (this.el.killFeed.children.length > 3) {
       this.el.killFeed.lastElementChild.remove();
     }
-    setTimeout(() => item.remove(), 4500);
+    setTimeout(() => item.remove(), 3000);
   }
 
   spawnFloatingText(text, x, y, isCrit = false, customColor = null, isMiss = false) {

@@ -1,0 +1,92 @@
+{
+  "rules": {
+    "rooms": {
+      "$roomCode": {
+        ".read": "$roomCode.matches(/^[0-9]{4}$/)",
+        ".write": "$roomCode.matches(/^[0-9]{4}$/) && (!data.exists() || newData.exists())",
+        "code": {
+          ".validate": "newData.isString() && newData.val() === $roomCode"
+        },
+        "hostId": {
+          ".validate": "newData.isString() && newData.val().length > 0 && newData.val().length <= 40"
+        },
+        "status": {
+          ".validate": "newData.isString() && (newData.val() === 'lobby' || newData.val() === 'countdown' || newData.val() === 'playing' || newData.val() === 'ended')"
+        },
+        "settings": {
+          "maxPlayers": {
+            ".validate": "newData.isNumber() && newData.val() >= 2 && newData.val() <= 10"
+          },
+          "durationSec": {
+            ".validate": "newData.isNumber() && newData.val() >= 30 && newData.val() <= 900"
+          },
+          "maxHp": {
+            ".validate": "newData.isNumber() && newData.val() >= 100 && newData.val() <= 2000"
+          }
+        },
+        "players": {
+          "$playerId": {
+            ".validate": "!newData.exists() || newData.hasChildren(['id', 'nickname', 'hp', 'maxHp'])",
+            "id": {
+              ".validate": "newData.isString() && newData.val() === $playerId"
+            },
+            "nickname": {
+              ".validate": "newData.isString() && newData.val().length >= 1 && newData.val().length <= 20"
+            },
+            "team": {
+              ".validate": "newData.isString() && (newData.val() === 'ffa' || newData.val() === 'red' || newData.val() === 'blue' || newData.val() === 'green')"
+            },
+            "shirtColor": {
+              ".validate": "newData.isString() && (newData.val() === 'red' || newData.val() === 'blue' || newData.val() === 'green' || newData.val() === 'yellow' || newData.val() === 'white' || newData.val() === 'black')"
+            },
+            "hp": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 2000"
+            },
+            "maxHp": {
+              ".validate": "newData.isNumber() && newData.val() >= 100 && newData.val() <= 2000"
+            },
+            "kills": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000"
+            },
+            "deaths": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000"
+            },
+            "damageDealt": {
+              ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 1000000"
+            },
+            "alive": {
+              ".validate": "newData.isBoolean()"
+            },
+            "online": {
+              ".validate": "newData.isBoolean()"
+            },
+            "lastSeen": {
+              ".validate": "newData.isNumber()"
+            },
+            "spawnProtectedUntil": {
+              ".validate": "newData.isNumber()"
+            }
+          }
+        },
+        "events": {
+          ".indexOn": ["createdAt"],
+          "$eventId": {
+            ".validate": "newData.hasChildren(['id', 'type', 'attackerId', 'targetId', 'damage', 'createdAt'])",
+            "type": {
+              ".validate": "newData.val() === 'hit' || newData.val() === 'kill'"
+            },
+            "damage": {
+              ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 100"
+            },
+            "isHeadshot": {
+              ".validate": "newData.isBoolean()"
+            },
+            "createdAt": {
+              ".validate": "newData.isNumber()"
+            }
+          }
+        }
+      }
+    }
+  }
+}

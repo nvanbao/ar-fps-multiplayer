@@ -1,6 +1,6 @@
 /**
- * Procedural Web Audio API sound effects (zero external asset dependency).
- * Unlocks automatically on the first user gesture on mobile browsers.
+ * Procedural Web Audio API sound effects (zero external assets).
+ * Safely unlocks and resumes AudioContext on iOS Safari first user gesture.
  */
 class AudioManager {
   constructor() {
@@ -9,28 +9,40 @@ class AudioManager {
   }
 
   unlock() {
-    if (!this.ctx) {
-      const AudioCtx = window.AudioContext || window.webkitAudioContext;
-      if (AudioCtx) {
-        this.ctx = new AudioCtx();
+    try {
+      if (!this.ctx) {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        if (AudioCtx) {
+          this.ctx = new AudioCtx();
+        }
       }
-    }
-    if (this.ctx && this.ctx.state === 'suspended') {
-      this.ctx.resume().catch(() => {});
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume().catch(() => {});
+      }
+      // Play silent buffer once to guarantee iOS Safari audio hardware wakeup
+      if (this.ctx && !this._unlockedBufferPlayed) {
+        const buffer = this.ctx.createBuffer(1, 1, 22050);
+        const src = this.ctx.createBufferSource();
+        src.buffer = buffer;
+        src.connect(this.ctx.destination);
+        src.start(0);
+        this._unlockedBufferPlayed = true;
+      }
+    } catch {
+      // Ignore audio init errors on restricted environments
     }
   }
 
   _ready() {
     if (this.muted) return false;
     this.unlock();
-    return !!this.ctx;
+    return !!this.ctx && this.ctx.state === 'running';
   }
 
   playShoot() {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
 
-    // Punchy low-mid body
     const osc = this.ctx.createOscillator();
     const oscGain = this.ctx.createGain();
     osc.type = 'sawtooth';
@@ -42,7 +54,6 @@ class AudioManager {
     osc.start(now);
     osc.stop(now + 0.13);
 
-    // Filtered noise crack
     const bufferSize = Math.floor(this.ctx.sampleRate * 0.09);
     const buffer = this.ctx.createBuffer(1, bufferSize, this.ctx.sampleRate);
     const data = buffer.getChannelData(0);
