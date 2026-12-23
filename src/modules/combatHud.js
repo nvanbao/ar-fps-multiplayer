@@ -93,6 +93,7 @@ export class CombatHud {
 
     this.el.stage.classList.remove('zoomed', 'dead');
     this.el.crosshair.classList.remove('aiming', 'bloom');
+    this.el.weaponRig.classList.remove('aiming', 'reloading', 'recoil');
     this.el.btnAim.classList.remove('active');
     this.el.btnHeal.disabled = false;
     this.el.healBadge.classList.add('hidden');
@@ -200,6 +201,7 @@ export class CombatHud {
     this.aiming = !this.aiming;
     this.el.stage.classList.toggle('zoomed', this.aiming);
     this.el.crosshair.classList.toggle('aiming', this.aiming);
+    this.el.weaponRig.classList.toggle('aiming', this.aiming);
     this.el.btnAim.classList.toggle('active', this.aiming);
   }
 
@@ -207,6 +209,7 @@ export class CombatHud {
     if (!this.enabled || !this.alive || this.reloading || this.ammo >= MAX_AMMO) return;
     this.reloading = true;
     this.el.reloadBanner.classList.remove('hidden');
+    this.el.weaponRig.classList.add('reloading');
     this._syncFireButtonState();
     audioManager.playReload();
 
@@ -214,6 +217,7 @@ export class CombatHud {
       this.ammo = MAX_AMMO;
       this.reloading = false;
       this.el.reloadBanner.classList.add('hidden');
+      this.el.weaponRig.classList.remove('reloading');
       this.renderAmmo();
       this._syncFireButtonState();
     }, RELOAD_MS);
