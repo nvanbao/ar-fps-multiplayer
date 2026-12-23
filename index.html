@@ -6,7 +6,7 @@
     name="viewport"
     content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover"
   />
-  <meta name="theme-color" content="#090d16" />
+  <meta name="theme-color" content="#050811" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
   <meta name="mobile-web-app-capable" content="yes" />
@@ -18,9 +18,12 @@
   <!-- Rotate prompt for portrait mobile -->
   <div id="rotate-overlay" class="rotate-overlay" aria-live="polite">
     <div class="rotate-card">
-      <div class="rotate-icon">↻</div>
-      <h2>Xoay ngang điện thoại</h2>
-      <p>AR Strike được tối ưu cho chế độ màn hình ngang (Landscape).</p>
+      <div class="rotate-phone-wrap">
+        <div class="rotate-phone"></div>
+        <div class="rotate-arc">↻</div>
+      </div>
+      <h2>XOAY NGANG ĐIỆN THOẠI</h2>
+      <p>AR Strike được thiết kế tối ưu toàn màn hình ngang (Landscape).</p>
       <button id="btn-dismiss-rotate" class="btn btn-ghost btn-sm" type="button">Vẫn tiếp tục</button>
     </div>
   </div>
@@ -30,28 +33,46 @@
 
   <!-- SCREEN 1: QUICK ENTRY -->
   <section id="screen-entry" class="screen active">
+    <div class="bg-tactical-grid" aria-hidden="true"></div>
+    <div class="bg-scanline" aria-hidden="true"></div>
+    <div class="bg-glow bg-glow-cyan" aria-hidden="true"></div>
+    <div class="bg-glow bg-glow-crimson" aria-hidden="true"></div>
+
     <div class="entry-shell">
       <header class="brand-header">
-        <div class="brand-tag">REAL-WORLD AR FPS</div>
+        <div class="brand-badge">
+          <svg class="brand-emblem" viewBox="0 0 36 36" fill="none" aria-hidden="true">
+            <circle cx="18" cy="18" r="13" stroke="#00f0ff" stroke-width="2" stroke-dasharray="10 6" />
+            <circle cx="18" cy="18" r="7" stroke="#ff2a55" stroke-width="1.6" />
+            <path d="M18 1v7M18 28v7M1 18h7M28 18h7" stroke="#00f0ff" stroke-width="2" stroke-linecap="round" />
+            <circle cx="18" cy="18" r="2.5" fill="#ff2a55" />
+          </svg>
+          <span>REAL-WORLD AR TACTICAL FPS</span>
+        </div>
         <h1>AR <span>STRIKE</span></h1>
-        <p class="subtitle">Nhận diện người &amp; màu áo trực tiếp bằng Camera sau · Zero-login</p>
+        <p class="subtitle">Chiến trường thực tế qua Camera sau · Nhận diện người &amp; màu áo AI · Không cần đăng nhập</p>
       </header>
 
       <div class="entry-grid">
-        <div class="card entry-form">
+        <div class="card card-chamfer entry-form">
+          <div class="card-corner-tl"></div>
+          <div class="card-corner-br"></div>
+
           <div class="field-group">
-            <label for="input-nickname">Biệt danh (Nickname)</label>
+            <label for="input-nickname">
+              <span class="label-accent">//</span> CALLSIGN (NICKNAME)
+            </label>
             <input
               id="input-nickname"
               type="text"
               maxlength="16"
-              placeholder="Ví dụ: Ghost, Viper..."
+              placeholder="Ví dụ: Ghost, Viper, Nova..."
               autocomplete="nickname"
             />
           </div>
 
           <div class="field-group">
-            <label>Chế độ / Đội</label>
+            <label><span class="label-accent">//</span> CHẾ ĐỘ / ĐỘI</label>
             <div class="team-picker" role="radiogroup" aria-label="Chọn đội">
               <button type="button" class="team-chip active" data-team="ffa">
                 <span class="dot dot-ffa"></span>FFA
@@ -69,7 +90,7 @@
           </div>
 
           <div class="field-group">
-            <label>Màu áo đang mặc (nhận diện mục tiêu 3+ người)</label>
+            <label><span class="label-accent">//</span> MÀU ÁO ĐANG MẶC (NHẬN DIỆN 3+ NGƯỜI)</label>
             <div class="shirt-picker" role="radiogroup" aria-label="Chọn màu áo">
               <button type="button" class="shirt-chip active" data-shirt="red" title="Áo Đỏ"><span class="swatch sw-red"></span>Đỏ</button>
               <button type="button" class="shirt-chip" data-shirt="blue" title="Áo Xanh dương"><span class="swatch sw-blue"></span>Xanh</button>
@@ -82,12 +103,18 @@
           <p id="entry-error" class="form-error hidden"></p>
         </div>
 
-        <div class="card entry-actions">
-          <button id="btn-create-room" class="btn btn-primary btn-xl" type="button">
-            Tạo phòng (Create Room)
+        <div class="card card-chamfer entry-actions">
+          <div class="card-corner-tl"></div>
+          <div class="card-corner-br"></div>
+
+          <button id="btn-create-room" class="btn btn-primary btn-xl btn-deploy" type="button">
+            <svg viewBox="0 0 24 24" class="btn-svg" fill="none" stroke="currentColor" stroke-width="2.4">
+              <path d="M12 5v14M5 12h14" stroke-linecap="round" />
+            </svg>
+            <span>TẠO PHÒNG MỚI</span>
           </button>
 
-          <div class="divider"><span>HOẶC</span></div>
+          <div class="divider"><span>HOẶC VÀO PHÒNG BẠN BÈ</span></div>
 
           <div class="join-row">
             <input
@@ -95,14 +122,18 @@
               type="tel"
               inputmode="numeric"
               maxlength="4"
-              placeholder="Mã 4 số"
+              placeholder="0000"
               aria-label="Mã phòng 4 chữ số"
             />
             <button id="btn-join-room" class="btn btn-accent btn-lg" type="button">
-              Vào phòng
+              VÀO TRẬN
             </button>
           </div>
-          <p class="tiny-hint">Hỗ trợ quét QR, link <code>?room=XXXX</code> và tự khôi phục khi F5.</p>
+          <div class="feature-pills">
+            <span>QR Invite</span>
+            <span>AI Person Lock</span>
+            <span>Real-time Sync</span>
+          </div>
         </div>
       </div>
     </div>
@@ -110,76 +141,90 @@
 
   <!-- SCREEN 2: LOBBY -->
   <section id="screen-lobby" class="screen">
+    <div class="bg-tactical-grid" aria-hidden="true"></div>
+    <div class="bg-glow bg-glow-cyan" aria-hidden="true"></div>
+    <div class="bg-glow bg-glow-crimson" aria-hidden="true"></div>
+
     <div class="lobby-shell">
       <header class="lobby-topbar">
         <div class="lobby-title">
-          <span class="pill-live">LOBBY</span>
-          <h2>Phòng chờ trận đấu</h2>
+          <span class="pill-live"><span class="live-dot"></span>SQUAD LOBBY</span>
+          <h2>PHÒNG CHỜ TÁC CHIẾN</h2>
         </div>
         <button id="btn-leave-room" class="btn btn-ghost btn-sm" type="button">Rời phòng</button>
       </header>
 
       <div class="lobby-grid">
         <!-- Left: Invite Methods -->
-        <div class="card invite-card">
+        <div class="card card-chamfer invite-card">
           <div class="room-code-wrap">
             <span class="label">MÃ PHÒNG</span>
             <div id="lobby-room-code" class="room-code">----</div>
           </div>
-          <div class="qr-wrap">
+          <div class="qr-frame">
+            <span class="qr-bracket tl"></span>
+            <span class="qr-bracket tr"></span>
+            <span class="qr-bracket bl"></span>
+            <span class="qr-bracket br"></span>
             <canvas id="qr-canvas" width="160" height="160"></canvas>
-            <span class="tiny-hint">Quét QR bằng camera</span>
           </div>
+          <span class="tiny-hint">Quét QR bằng camera điện thoại</span>
           <button id="btn-copy-link" class="btn btn-accent btn-block" type="button">
+            <svg viewBox="0 0 24 24" class="btn-svg-sm" fill="none" stroke="currentColor" stroke-width="2">
+              <rect x="9" y="9" width="11" height="11" rx="2" />
+              <path d="M5 15V6a2 2 0 012-2h9" />
+            </svg>
             Copy Link mời
           </button>
           <span id="copy-feedback" class="copy-feedback hidden">Đã sao chép link mời!</span>
         </div>
 
         <!-- Middle: Player List -->
-        <div class="card players-card">
+        <div class="card card-chamfer players-card">
           <div class="card-head">
-            <h3>Người chơi (<span id="lobby-player-count">0</span>/<span id="lobby-max-count">6</span>)</h3>
+            <h3>CHIẾN BINH (<span id="lobby-player-count">0</span>/<span id="lobby-max-count">6</span>)</h3>
           </div>
           <ul id="lobby-player-list" class="player-list"></ul>
         </div>
 
         <!-- Right: Host Settings + Start -->
-        <div class="card settings-card">
-          <h3>Cài đặt trận đấu</h3>
-          <div class="setting-row">
-            <label for="setting-max-players">Số người tối đa</label>
-            <select id="setting-max-players">
-              <option value="2">2</option>
-              <option value="4">4</option>
-              <option value="6" selected>6</option>
-              <option value="8">8</option>
-              <option value="10">10</option>
-            </select>
-          </div>
-          <div class="setting-row">
-            <label for="setting-duration">Thời gian trận</label>
-            <select id="setting-duration">
-              <option value="60">1 phút</option>
-              <option value="120">2 phút</option>
-              <option value="180" selected>3 phút</option>
-              <option value="300">5 phút</option>
-              <option value="600">10 phút</option>
-            </select>
-          </div>
-          <div class="setting-row">
-            <label for="setting-max-hp">Máu tối đa (HP)</label>
-            <select id="setting-max-hp">
-              <option value="100">100</option>
-              <option value="250">250</option>
-              <option value="500" selected>500</option>
-              <option value="750">750</option>
-              <option value="1000">1000</option>
-            </select>
+        <div class="card card-chamfer settings-card">
+          <div class="settings-body">
+            <h3>THIẾT LẬP TRẬN</h3>
+            <div class="setting-row">
+              <label for="setting-max-players">Số người tối đa</label>
+              <select id="setting-max-players">
+                <option value="2">2</option>
+                <option value="4">4</option>
+                <option value="6" selected>6</option>
+                <option value="8">8</option>
+                <option value="10">10</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <label for="setting-duration">Thời gian trận</label>
+              <select id="setting-duration">
+                <option value="60">1 phút</option>
+                <option value="120">2 phút</option>
+                <option value="180" selected>3 phút</option>
+                <option value="300">5 phút</option>
+                <option value="600">10 phút</option>
+              </select>
+            </div>
+            <div class="setting-row">
+              <label for="setting-max-hp">Máu tối đa (HP)</label>
+              <select id="setting-max-hp">
+                <option value="100">100</option>
+                <option value="250">250</option>
+                <option value="500" selected>500</option>
+                <option value="750">750</option>
+                <option value="1000">1000</option>
+              </select>
+            </div>
           </div>
 
           <p id="host-wait-note" class="tiny-hint hidden">Đang chờ chủ phòng bắt đầu trận...</p>
-          <button id="btn-start-match" class="btn btn-primary btn-xl btn-block" type="button">
+          <button id="btn-start-match" class="btn btn-primary btn-xl btn-block btn-deploy" type="button">
             BẮT ĐẦU (START)
           </button>
         </div>
@@ -194,6 +239,16 @@
       <canvas id="ar-overlay"></canvas>
     </div>
 
+    <!-- Subtle Tactical Visor Frame -->
+    <div class="visor-frame" aria-hidden="true">
+      <span class="visor-corner vc-tl"></span>
+      <span class="visor-corner vc-tr"></span>
+      <span class="visor-corner vc-bl"></span>
+      <span class="visor-corner vc-br"></span>
+      <div class="visor-horizon-left"></div>
+      <div class="visor-horizon-right"></div>
+    </div>
+
     <!-- Red damage vignette & spawn protection glow -->
     <div id="damage-vignette" class="damage-vignette"></div>
     <div id="shield-vignette" class="shield-vignette"></div>
@@ -204,7 +259,12 @@
       <!-- Top Left: Pause, Timer, Vertical HP -->
       <div class="hud-top-left">
         <div class="hud-row">
-          <button id="btn-pause" class="hud-icon-btn" type="button" aria-label="Tạm dừng">⏸</button>
+          <button id="btn-pause" class="hud-icon-btn" type="button" aria-label="Tạm dừng">
+            <svg viewBox="0 0 24 24" fill="currentColor" width="18" height="18">
+              <rect x="6" y="4" width="4" height="16" rx="1" />
+              <rect x="14" y="4" width="4" height="16" rx="1" />
+            </svg>
+          </button>
           <div id="hud-timer" class="hud-timer">03:00</div>
         </div>
         <div class="hp-vertical-wrap">
@@ -212,7 +272,7 @@
             <div id="hud-hp-fill" class="hp-bar-fill" style="height: 100%"></div>
           </div>
           <div class="hp-readout">
-            <span class="hp-label">HP</span>
+            <span class="hp-label">SHIELD / HP</span>
             <span id="hud-hp-text" class="hp-value">500</span>
           </div>
         </div>
@@ -227,16 +287,24 @@
           <div id="hud-ai-badge" class="ai-badge loading">AI: Chờ...</div>
           <div class="hud-kd">
             <span class="k-val">K <b id="hud-kills">0</b></span>
+            <span class="kd-sep"></span>
             <span class="d-val">D <b id="hud-deaths">0</b></span>
           </div>
-          <button id="btn-hud-scoreboard" class="hud-icon-btn" type="button" aria-label="Bảng điểm">🏆</button>
+          <button id="btn-hud-scoreboard" class="hud-icon-btn" type="button" aria-label="Bảng điểm">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="18" height="18">
+              <path d="M8 21h8M12 17v4M7 4h10v5a5 5 0 01-10 0V4z" />
+              <path d="M17 6h3v2a3 3 0 01-3 3M7 6H4v2a3 3 0 003 3" />
+            </svg>
+          </button>
         </div>
-        <div id="spawn-protect-badge" class="shield-badge hidden">BẤT TỬ</div>
+        <div id="spawn-protect-badge" class="shield-badge hidden">⚡ BẤT TỬ</div>
       </div>
 
-      <!-- Center: Crosshair, Hitmarker & Floating Damage -->
+      <!-- Center: Holographic Crosshair & Hitmarker -->
       <div id="crosshair-zone" class="crosshair-zone">
         <div id="crosshair" class="crosshair">
+          <span class="ch-arc ch-arc-l"></span>
+          <span class="ch-arc ch-arc-r"></span>
           <span class="ch-line ch-top"></span>
           <span class="ch-line ch-right"></span>
           <span class="ch-line ch-bottom"></span>
@@ -255,39 +323,156 @@
       <!-- Bottom Left: Heal Skill & AIM -->
       <div class="hud-bottom-left">
         <button id="btn-heal" class="skill-btn" type="button" aria-label="Hồi máu">
-          <span class="skill-icon">+</span>
+          <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22" class="skill-svg">
+            <path d="M10 3h4v7h7v4h-7v7h-4v-7H3v-4h7V3z" />
+          </svg>
           <span class="skill-text">HEAL</span>
           <span id="heal-cooldown" class="cooldown-badge hidden">15</span>
         </button>
         <button id="btn-aim" class="aim-btn" type="button" aria-label="Ngắm Zoom">
-          AIM
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+            <circle cx="12" cy="12" r="7" />
+            <path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke-linecap="round" />
+            <circle cx="12" cy="12" r="1.5" fill="currentColor" />
+          </svg>
+          <span class="skill-text">ADS</span>
         </button>
       </div>
 
-      <!-- Weapon Foreground (Bottom Right) -->
+      <!-- TRUE FIRST-PERSON PERSPECTIVE (FPP) WEAPON VIEWMODEL -->
       <div id="weapon-rig" class="weapon-rig" aria-hidden="true">
-        <div id="muzzle-flash" class="muzzle-flash"></div>
-        <svg class="weapon-svg" viewBox="0 0 360 220" xmlns="http://www.w3.org/2000/svg">
+        <div id="muzzle-flash" class="muzzle-flash">
+          <svg viewBox="0 0 180 180" fill="none" xmlns="http://www.w3.org/2000/svg">
+            <defs>
+              <radialGradient id="mfCore" cx="50%" cy="50%" r="50%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="1" />
+                <stop offset="28%" stop-color="#fef08a" stop-opacity="0.98" />
+                <stop offset="60%" stop-color="#fb923c" stop-opacity="0.72" />
+                <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
+              </radialGradient>
+            </defs>
+            <circle cx="90" cy="90" r="68" fill="url(#mfCore)" />
+            <polygon points="90,4 102,72 174,88 103,104 92,176 78,104 6,90 77,74" fill="#fff7ed" opacity="0.94" />
+            <polygon points="32,28 92,76 150,30 104,90 150,152 90,104 30,150 76,90" fill="#00f0ff" opacity="0.6" />
+          </svg>
+        </div>
+
+        <!-- Looking down the barrel axis from bottom-right toward screen center -->
+        <svg class="weapon-svg" viewBox="0 0 520 420" fill="none" xmlns="http://www.w3.org/2000/svg">
           <defs>
-            <linearGradient id="gunMetal" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#3c4657" />
-              <stop offset="55%" stop-color="#1e2531" />
-              <stop offset="100%" stop-color="#0f141d" />
+            <linearGradient id="fppTop" x1="0.15" y1="0.08" x2="0.85" y2="0.95">
+              <stop offset="0%" stop-color="#475569" />
+              <stop offset="40%" stop-color="#273244" />
+              <stop offset="100%" stop-color="#111827" />
             </linearGradient>
-            <linearGradient id="gunAccent" x1="0" y1="0" x2="1" y2="0">
-              <stop offset="0%" stop-color="#00f0ff" />
-              <stop offset="100%" stop-color="#0088ff" />
+            <linearGradient id="fppSide" x1="0.1" y1="0.2" x2="0.9" y2="0.9">
+              <stop offset="0%" stop-color="#1e293b" />
+              <stop offset="50%" stop-color="#0f172a" />
+              <stop offset="100%" stop-color="#070b14" />
             </linearGradient>
+            <linearGradient id="fppBevel" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#94a3b8" />
+              <stop offset="45%" stop-color="#334155" />
+              <stop offset="100%" stop-color="#0f172a" />
+            </linearGradient>
+            <linearGradient id="cyanCoil" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#e0f2fe" />
+              <stop offset="45%" stop-color="#00f0ff" />
+              <stop offset="100%" stop-color="#0284c7" />
+            </linearGradient>
+            <linearGradient id="sightGlass" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#00f0ff" stop-opacity="0.34" />
+              <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.12" />
+              <stop offset="100%" stop-color="#00f0ff" stop-opacity="0.28" />
+            </linearGradient>
+            <linearGradient id="gloveGrad" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#374151" />
+              <stop offset="100%" stop-color="#0b101b" />
+            </linearGradient>
+            <filter id="neonGlow" x="-40%" y="-40%" width="180%" height="180%">
+              <feGaussianBlur stdDeviation="3.5" result="blur" />
+              <feMerge>
+                <feMergeNode in="blur" />
+                <feMergeNode in="SourceGraphic" />
+              </feMerge>
+            </filter>
           </defs>
-          <rect x="38" y="64" width="160" height="26" rx="4" fill="#181f2a" stroke="#536178" stroke-width="2" />
-          <rect x="18" y="68" width="24" height="18" rx="2" fill="#0d1118" stroke="#00f0ff" stroke-width="1.5" />
-          <path d="M120 46 L292 46 L312 86 L340 120 L340 212 L250 212 L238 145 L168 145 L154 114 L92 104 L92 64 Z" fill="url(#gunMetal)" stroke="#62738f" stroke-width="2" />
-          <rect x="198" y="28" width="46" height="18" rx="3" fill="#161d27" stroke="#62738f" stroke-width="2" />
-          <rect x="208" y="32" width="26" height="8" rx="2" fill="#00f0ff" opacity="0.7" />
-          <rect x="122" y="72" width="128" height="6" rx="3" fill="url(#gunAccent)" />
-          <rect x="150" y="92" width="58" height="4" rx="2" fill="#ff3b5c" opacity="0.85" />
-          <path d="M196 144 L232 144 L222 206 L186 206 Z" fill="#141a24" stroke="#475569" stroke-width="2" />
-          <path d="M270 128 L314 128 L328 212 L282 212 Z" fill="#101620" stroke="#475569" stroke-width="2" />
+
+          <!-- Tactical ambient shadow under rifle -->
+          <path d="M165 210 L420 420 L520 420 L520 330 L240 160 Z" fill="#000" opacity="0.35" />
+
+          <!-- Forward Muzzle Brake & Inner Bore (pointing directly forward-away toward crosshair) -->
+          <polygon points="56,36 96,36 118,58 106,86 70,84 48,60" fill="#111827" stroke="#64748b" stroke-width="2" />
+          <ellipse cx="78" cy="56" rx="14" ry="12" transform="rotate(-14 78 56)" fill="#05080f" stroke="#00f0ff" stroke-width="1.6" opacity="0.9" />
+          <ellipse cx="77" cy="55" rx="6" ry="5" transform="rotate(-14 77 55)" fill="#00f0ff" opacity="0.32" />
+
+          <!-- Tapered Forward Barrel Shroud (Left / Lower perspective side) -->
+          <polygon points="72,82 114,56 320,210 264,340 144,200" fill="url(#fppSide)" stroke="#334155" stroke-width="2" />
+
+          <!-- Glowing Plasma Coils visible inside left shroud cooling vents -->
+          <g filter="url(#neonGlow)">
+            <polygon points="104,96 132,102 152,130 124,124" fill="url(#cyanCoil)" opacity="0.9" />
+            <polygon points="134,128 166,136 190,168 158,159" fill="url(#cyanCoil)" opacity="0.92" />
+            <polygon points="168,166 206,176 232,212 194,201" fill="url(#cyanCoil)" opacity="0.95" />
+          </g>
+          <!-- Slanted metal louver ribs over plasma core -->
+          <path d="M100 94 L128 128 M132 124 L164 164 M168 162 L202 206 M206 204 L244 252" stroke="#0f172a" stroke-width="7" />
+
+          <!-- Left-side crimson tactical accent strip along receiver -->
+          <polygon points="212,248 258,284 282,356 238,320" fill="#1e293b" stroke="#475569" stroke-width="1.5" />
+          <line x1="224" y1="262" x2="262" y2="322" stroke="#ff2a55" stroke-width="4" stroke-linecap="round" filter="url(#neonGlow)" />
+
+          <!-- Main Upper Receiver Top Plane (foreshortened trapezoid converging to muzzle) -->
+          <polygon points="94,40 146,34 452,202 520,256 520,398 318,376 112,72" fill="url(#fppTop)" stroke="#64748b" stroke-width="2" />
+
+          <!-- Right-side Bevel Armor Plate -->
+          <polygon points="146,34 176,46 520,236 520,268 452,202" fill="url(#fppBevel)" opacity="0.95" />
+          <polygon points="344,174 448,236 472,262 368,200" fill="#0f172a" stroke="#00f0ff" stroke-width="1.2" opacity="0.7" />
+
+          <!-- Picatinny Rail Teeth converging cleanly in perspective -->
+          <g fill="#0f172a" stroke="#475569" stroke-width="1" opacity="0.88">
+            <polygon points="122,52 142,46 154,54 134,61" />
+            <polygon points="144,68 168,61 182,70 158,78" />
+            <polygon points="170,86 198,78 214,89 186,98" />
+            <polygon points="200,108 232,98 250,111 218,122" />
+            <polygon points="234,132 270,121 292,137 254,149" />
+            <polygon points="338,208 386,192 414,213 364,230" />
+            <polygon points="384,242 436,225 466,248 412,266" />
+          </g>
+
+          <!-- Holographic Reflex Sight Housing (mounted in true perspective along top rail) -->
+          <g>
+            <!-- Sight Base Mount -->
+            <polygon points="248,144 338,118 408,176 318,214" fill="#111827" stroke="#64748b" stroke-width="2" />
+            <!-- Sight Protective Hood Arch -->
+            <path d="M262 146 L272 86 L342 66 L396 112 L386 174 L366 182 L374 122 L334 86 L286 100 L278 152 Z" fill="url(#fppBevel)" stroke="#94a3b8" stroke-width="1.8" />
+            <!-- Translucent Holo Glass Lens -->
+            <polygon points="282,148 290,102 334,88 370,120 362,174" fill="url(#sightGlass)" stroke="#00f0ff" stroke-width="1.4" />
+            <!-- Projected Glowing Cyan Reticle inside the Holo Sight -->
+            <g filter="url(#neonGlow)" opacity="0.92">
+              <ellipse cx="326" cy="130" rx="18" ry="15" transform="rotate(-14 326 130)" stroke="#00f0ff" stroke-width="1.8" stroke-dasharray="18 8" />
+              <circle cx="326" cy="130" r="2.8" fill="#ff2a55" />
+            </g>
+            <!-- Top glass sheen highlight -->
+            <line x1="296" y1="108" x2="318" y2="98" stroke="#ffffff" stroke-width="2" opacity="0.35" stroke-linecap="round" />
+          </g>
+
+          <!-- Rear Receiver Digital Telemetry Panel -->
+          <polygon points="366,274 446,246 492,294 412,326" fill="#090f1d" stroke="#00f0ff" stroke-width="1.6" />
+          <g fill="#00f0ff" opacity="0.9" filter="url(#neonGlow)">
+            <rect x="404" y="274" width="22" height="5" rx="1.5" transform="rotate(-19 404 274)" />
+            <rect x="412" y="286" width="32" height="5" rx="1.5" transform="rotate(-19 412 286)" opacity="0.65" />
+            <rect x="420" y="298" width="16" height="5" rx="1.5" transform="rotate(-19 420 298)" fill="#ff2a55" />
+          </g>
+
+          <!-- Charging Handle & Side Rail Detail -->
+          <polygon points="444,322 520,294 520,420 434,420" fill="#0f172a" stroke="#475569" stroke-width="2" />
+          <line x1="468" y1="312" x2="520" y2="364" stroke="#00f0ff" stroke-width="3" opacity="0.65" />
+
+          <!-- Tactical Gloved Support Hand wrapping bottom grip -->
+          <path d="M188 268 C218 248, 256 266, 272 298 L334 420 L236 420 L190 326 C178 302, 174 282, 188 268 Z" fill="url(#gloveGrad)" stroke="#475569" stroke-width="2" />
+          <path d="M204 282 Q232 276 248 304" stroke="#64748b" stroke-width="2" opacity="0.5" />
+          <path d="M214 310 Q246 304 264 334" stroke="#64748b" stroke-width="2" opacity="0.4" />
         </svg>
       </div>
 
@@ -299,12 +484,23 @@
         <div class="ammo-bar-track">
           <div id="hud-ammo-fill" class="ammo-bar-fill" style="height: 100%"></div>
         </div>
-        <button id="btn-reload" class="reload-btn" type="button" aria-label="Nạp đạn">↻</button>
+        <button id="btn-reload" class="reload-btn" type="button" aria-label="Nạp đạn">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.4" width="18" height="18">
+            <path d="M21 12a9 9 0 11-2.64-6.36L21 8" stroke-linecap="round" stroke-linejoin="round" />
+            <path d="M21 3v5h-5" stroke-linecap="round" stroke-linejoin="round" />
+          </svg>
+        </button>
       </div>
 
       <!-- Bottom Right: Large FIRE Button -->
       <div class="hud-bottom-right">
         <button id="btn-fire" class="fire-btn" type="button" aria-label="Bắn">
+          <span class="fire-ring"></span>
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="24" height="24" class="fire-icon">
+            <circle cx="12" cy="12" r="8" />
+            <circle cx="12" cy="12" r="2.5" fill="currentColor" />
+            <path d="M12 2v3M12 19v3M2 12h3M19 12h3" stroke-linecap="round" />
+          </svg>
           <span>FIRE</span>
         </button>
       </div>
@@ -320,7 +516,7 @@
 
     <!-- Respawn Overlay (0 HP) -->
     <div id="respawn-overlay" class="modal-overlay respawn-overlay hidden">
-      <div class="modal-card">
+      <div class="modal-card card-chamfer">
         <h2 class="text-danger">BẠN ĐÃ BỊ HẠ GỤC</h2>
         <p id="respawn-killer" class="subtitle">Hồi sinh sau...</p>
         <div id="respawn-timer" class="respawn-timer">5</div>
@@ -329,10 +525,10 @@
 
     <!-- Pause Modal -->
     <div id="pause-modal" class="modal-overlay hidden">
-      <div class="modal-card">
-        <h2>Tạm dừng</h2>
+      <div class="modal-card card-chamfer">
+        <h2>TẠM DỪNG</h2>
         <div class="modal-actions">
-          <button id="btn-resume" class="btn btn-primary btn-block" type="button">Tiếp tục</button>
+          <button id="btn-resume" class="btn btn-primary btn-block" type="button">Tiếp tục chiến đấu</button>
           <button id="btn-toggle-boxes" class="btn btn-ghost btn-block" type="button">Debug Hitbox: BẬT</button>
           <button id="btn-exit-match" class="btn btn-danger btn-block" type="button">Rời trận đấu</button>
         </div>
@@ -341,7 +537,7 @@
 
     <!-- Camera Error Modal -->
     <div id="camera-error-modal" class="modal-overlay hidden">
-      <div class="modal-card">
+      <div class="modal-card card-chamfer">
         <h2 class="text-danger">Không thể mở Camera sau</h2>
         <p id="camera-error-msg" class="subtitle">Hãy cấp quyền Camera và chạy trang qua HTTPS.</p>
         <div class="modal-actions">
@@ -353,8 +549,8 @@
 
     <!-- Scoreboard / Match End Modal -->
     <div id="scoreboard-modal" class="modal-overlay hidden">
-      <div class="modal-card modal-wide">
-        <h2 id="scoreboard-title">Bảng điểm</h2>
+      <div class="modal-card card-chamfer modal-wide">
+        <h2 id="scoreboard-title">BẢNG ĐIỂM</h2>
         <div class="scoreboard-table-wrap">
           <table class="scoreboard-table">
             <thead>
