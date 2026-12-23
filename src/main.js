@@ -7,6 +7,7 @@ import { CombatHud } from './modules/combatHud.js';
 const NICKNAME_KEY = 'ar_fps_nickname';
 const TEAM_KEY = 'ar_fps_team';
 const SHIRT_KEY = 'ar_fps_shirt_color';
+const WEAPON_KEY = 'ar_fps_weapon';
 
 const TEAM_LABELS = {
   ffa: 'FFA',
@@ -53,6 +54,7 @@ const el = {
   entryError: document.getElementById('entry-error'),
   teamChips: Array.from(document.querySelectorAll('.team-chip')),
   shirtChips: Array.from(document.querySelectorAll('.shirt-chip')),
+  weaponChips: Array.from(document.querySelectorAll('.weapon-chip')),
   btnCreate: document.getElementById('btn-create-room'),
   btnJoin: document.getElementById('btn-join-room'),
   lobbyCode: document.getElementById('lobby-room-code'),
@@ -72,11 +74,16 @@ const el = {
   btnPause: document.getElementById('btn-pause'),
   btnResume: document.getElementById('btn-resume'),
   btnToggleBoxes: document.getElementById('btn-toggle-boxes'),
+  btnToggleWeapon: document.getElementById('btn-toggle-weapon'),
+  weaponRig: document.getElementById('weapon-rig'),
   btnExitMatch: document.getElementById('btn-exit-match'),
   pauseModal: document.getElementById('pause-modal'),
   btnFire: document.getElementById('btn-fire'),
   btnAim: document.getElementById('btn-aim'),
   btnHeal: document.getElementById('btn-heal'),
+  btnShield: document.getElementById('btn-shield'),
+  btnGrenade: document.getElementById('btn-grenade'),
+  btnSwitchWeapon: document.getElementById('btn-switch-weapon'),
   btnReload: document.getElementById('btn-reload'),
   countdownOverlay: document.getElementById('countdown-overlay'),
   countdownNumber: document.getElementById('countdown-number'),
@@ -96,6 +103,7 @@ const el = {
 
 let selectedTeam = localStorage.getItem(TEAM_KEY) || 'ffa';
 let selectedShirt = localStorage.getItem(SHIRT_KEY) || 'red';
+let selectedWeapon = localStorage.getItem(WEAPON_KEY) || 'carbine';
 let activeScreen = 'entry';
 let countdownInterval = null;
 let matchTimerInterval = null;
@@ -103,6 +111,7 @@ let toastTimeout = null;
 let cameraReady = false;
 let currentStatus = 'lobby';
 let boxesVisible = true;
+let showWeapon = true;
 let wakeLockSentinel = null;
 let aiPreloadStarted = false;
 
@@ -146,7 +155,8 @@ function getValidatedProfile() {
   localStorage.setItem(NICKNAME_KEY, nickname);
   localStorage.setItem(TEAM_KEY, selectedTeam);
   localStorage.setItem(SHIRT_KEY, selectedShirt);
-  return { nickname, team: selectedTeam, shirtColor: selectedShirt };
+  localStorage.setItem(WEAPON_KEY, selectedWeapon);
+  return { nickname, team: selectedTeam, shirtColor: selectedShirt, weapon: selectedWeapon };
 }
 
 async function lockLandscape() {
@@ -332,7 +342,7 @@ function enterCountdownAndPlay(room) {
   el.pauseModal.classList.add('hidden');
 
   const maxHp = room.settings?.maxHp || 500;
-  combatHud.resetForMatch(maxHp);
+  combatHud.resetForMatch(maxHp, selectedWeapon);
   combatHud.setEnabled(false);
   initGameCameraAndAI();
 
@@ -431,7 +441,7 @@ function handleRoomUpdate(room) {
       showScreen('game');
       lockLandscape();
       requestWakeLock();
-      combatHud.resetForMatch(room.settings?.maxHp || 500);
+      combatHud.resetForMatch(room.settings?.maxHp || 500, me?.weapon || selectedWeapon);
       if (me) combatHud.syncLocalPlayer(me);
       combatHud.setEnabled(true);
       initGameCameraAndAI();
@@ -450,15 +460,16 @@ function handleRoomUpdate(room) {
 }
 
 function handleHitEvent(event) {
-  if (event.type !== 'hit' && event.type !== 'kill') return;
+  if (event.type !== 'hit' && event.type !== 'kill' && event.type !== 'grenade') return;
   if (event.targetId === roomManager.playerId) {
     combatHud.handleIncomingHit(event);
   } else if (event.type === 'kill') {
-    const tag = event.isHeadshot ? ' (HEADSHOT)' : '';
+    const tag = event.isGrenade ? ' (EMP)' : event.isHeadshot ? ' (HEADSHOT)' : '';
     combatHud.addKillFeed(`${event.attackerName} hạ ${event.targetName || 'đối thủ'}${tag}`);
   } else if (event.attackerId === roomManager.playerId) {
+    const tag = event.isGrenade ? ' [EMP]' : event.isHeadshot ? ' CRIT!' : '';
     combatHud.addKillFeed(
-      `Trúng ${event.targetName || 'đối thủ'} -${event.damage}${event.isHeadshot ? ' CRIT!' : ''}`
+      `Trúng ${event.targetName || 'đối thủ'} -${event.damage}${tag}`
     );
   }
 }
@@ -503,6 +514,16 @@ function bindEvents() {
     chip.addEventListener('click', () => {
       selectedShirt = chip.dataset.shirt;
       el.shirtChips.forEach((c) => c.classList.toggle('active', c === chip));
+    });
+  });
+
+  // Weapon selector
+  el.weaponChips.forEach((chip) => {
+    chip.classList.toggle('active', chip.dataset.weapon === selectedWeapon);
+    chip.addEventListener('click', () => {
+      selectedWeapon = chip.dataset.weapon;
+      localStorage.setItem(WEAPON_KEY, selectedWeapon);
+      el.weaponChips.forEach((c) => c.classList.toggle('active', c === chip));
     });
   });
 
@@ -610,6 +631,13 @@ function bindEvents() {
     combatHud.toggleAim();
   });
   el.btnHeal.addEventListener('click', () => combatHud.triggerHeal());
+  el.btnShield?.addEventListener('click', () => combatHud.triggerShield());
+  el.btnGrenade?.addEventListener('click', () => combatHud.triggerGrenade());
+  el.btnSwitchWeapon?.addEventListener('click', () => {
+    combatHud.cycleWeapon();
+    selectedWeapon = combatHud.weaponId;
+    localStorage.setItem(WEAPON_KEY, selectedWeapon);
+  });
   el.btnReload.addEventListener('click', () => combatHud.triggerReload());
 
   // Pause modal
@@ -620,6 +648,13 @@ function bindEvents() {
     cameraAI.setShowBoxes(boxesVisible);
     el.btnToggleBoxes.textContent = `Debug Hitbox: ${boxesVisible ? 'BẬT' : 'TẮT'}`;
   });
+  if (el.btnToggleWeapon && el.weaponRig) {
+    el.btnToggleWeapon.addEventListener('click', () => {
+      showWeapon = !showWeapon;
+      el.weaponRig.classList.toggle('hidden-weapon', !showWeapon);
+      el.btnToggleWeapon.textContent = `Hiển thị súng: ${showWeapon ? 'BẬT' : 'TẮT'}`;
+    });
+  }
   el.btnExitMatch.addEventListener('click', async () => {
     stopMatchTimers();
     combatHud.setEnabled(false);

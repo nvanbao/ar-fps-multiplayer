@@ -424,12 +424,12 @@ export class CameraAI {
    * Checks crosshair hit accounting for CSS AIM zoom AND a forgiving ~2.8% screen-width
    * aim tolerance for crisp real-world mobile gunplay.
    */
-  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1) {
+  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1, toleranceRatio = 0.028) {
     const cx = this.canvas.width / 2;
     const cy = this.canvas.height / 2;
     const px = cx + (crosshairX - cx) / zoomScale;
     const py = cy + (crosshairY - cy) / zoomScale;
-    const tolerance = (this.canvas.width * 0.028) / zoomScale;
+    const tolerance = (this.canvas.width * toleranceRatio) / zoomScale;
 
     let bestHit = null;
     let bestDist = Infinity;

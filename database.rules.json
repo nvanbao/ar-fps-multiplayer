@@ -65,6 +65,12 @@
             },
             "spawnProtectedUntil": {
               ".validate": "newData.isNumber()"
+            },
+            "shieldUntil": {
+              ".validate": "newData.isNumber()"
+            },
+            "weapon": {
+              ".validate": "newData.isString() && (newData.val() === 'carbine' || newData.val() === 'shotgun' || newData.val() === 'sniper')"
             }
           }
         },
@@ -73,7 +79,7 @@
           "$eventId": {
             ".validate": "newData.hasChildren(['id', 'type', 'attackerId', 'targetId', 'damage', 'createdAt'])",
             "type": {
-              ".validate": "newData.val() === 'hit' || newData.val() === 'kill'"
+              ".validate": "newData.val() === 'hit' || newData.val() === 'kill' || newData.val() === 'grenade'"
             },
             "damage": {
               ".validate": "newData.isNumber() && newData.val() > 0 && newData.val() <= 100"

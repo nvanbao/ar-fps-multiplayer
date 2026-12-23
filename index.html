@@ -100,6 +100,23 @@
               <button type="button" class="shirt-chip" data-shirt="black" title="Áo Đen"><span class="swatch sw-black"></span>Đen</button>
             </div>
           </div>
+          <div class="field-group">
+            <label><span class="label-accent">//</span> VŨ KHÍ KHỞI ĐẦU</label>
+            <div class="weapon-picker" role="radiogroup" aria-label="Chọn vũ khí">
+              <button type="button" class="weapon-chip active" data-weapon="carbine">
+                <span class="wp-tag wp-carbine">PULSE</span>
+                <small>21 đạn · Nhanh</small>
+              </button>
+              <button type="button" class="weapon-chip" data-weapon="shotgun">
+                <span class="wp-tag wp-shotgun">NOVA</span>
+                <small>6 đạn · Tầm gần</small>
+              </button>
+              <button type="button" class="weapon-chip" data-weapon="sniper">
+                <span class="wp-tag wp-sniper">RAIL</span>
+                <small>5 đạn · Scope 2× </small>
+              </button>
+            </div>
+          </div>
           <p id="entry-error" class="form-error hidden"></p>
         </div>
 
@@ -249,8 +266,18 @@
       <div class="visor-horizon-right"></div>
     </div>
 
-    <!-- Red damage vignette & spawn protection glow -->
+    <!-- Red damage vignette, directional hit arc, grenade shockwave & sniper scope -->
     <div id="damage-vignette" class="damage-vignette"></div>
+    <div id="damage-direction" class="damage-direction" aria-hidden="true"></div>
+    <div id="grenade-fx" class="grenade-fx" aria-hidden="true"></div>
+    <div id="sniper-scope" class="sniper-scope hidden" aria-hidden="true">
+      <div class="scope-ring">
+        <span class="scope-line scope-h"></span>
+        <span class="scope-line scope-v"></span>
+        <span class="scope-dot"></span>
+        <span class="scope-label">RAIL-2.15×</span>
+      </div>
+    </div>
     <div id="shield-vignette" class="shield-vignette"></div>
     <div id="hit-flash" class="hit-flash"></div>
 
@@ -320,17 +347,33 @@
       </div>
       <div id="floating-damage-layer" class="floating-damage-layer"></div>
 
-      <!-- Bottom Left: Heal Skill & AIM -->
+      <!-- Bottom Left: Heal, Shield, Grenade & ADS -->
       <div class="hud-bottom-left">
         <button id="btn-heal" class="skill-btn" type="button" aria-label="Hồi máu">
-          <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22" class="skill-svg">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20" class="skill-svg">
             <path d="M10 3h4v7h7v4h-7v7h-4v-7H3v-4h7V3z" />
           </svg>
           <span class="skill-text">HEAL</span>
           <span id="heal-cooldown" class="cooldown-badge hidden">15</span>
         </button>
+        <button id="btn-shield" class="skill-btn skill-shield" type="button" aria-label="Khiên năng lượng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" width="20" height="20" class="skill-svg-shield">
+            <path d="M12 2l8 3.6v6.2c0 5-3.4 9.5-8 10.7-4.6-1.2-8-5.7-8-10.7V5.6L12 2z" />
+          </svg>
+          <span class="skill-text">SHIELD</span>
+          <span id="shield-cooldown" class="cooldown-badge hidden">20</span>
+        </button>
+        <button id="btn-grenade" class="skill-btn skill-grenade" type="button" aria-label="Ném lựu đạn EMP">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" width="20" height="20" class="skill-svg-grenade">
+            <circle cx="12" cy="14" r="6" />
+            <path d="M10 8V5h4v3M14 5l3-2" stroke-linecap="round" />
+            <circle cx="12" cy="14" r="2" fill="currentColor" />
+          </svg>
+          <span class="skill-text">EMP</span>
+          <span id="grenade-cooldown" class="cooldown-badge hidden">18</span>
+        </button>
         <button id="btn-aim" class="aim-btn" type="button" aria-label="Ngắm Zoom">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
             <circle cx="12" cy="12" r="7" />
             <path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke-linecap="round" />
             <circle cx="12" cy="12" r="1.5" fill="currentColor" />
@@ -339,58 +382,59 @@
         </button>
       </div>
 
-      <!-- TRUE FIRST-PERSON PERSPECTIVE (FPP) WEAPON VIEWMODEL -->
+      <!-- SLEEK FPP TACTICAL RAIL-CARBINE (low-profile, unobstructed view) -->
       <div id="weapon-rig" class="weapon-rig" aria-hidden="true">
         <div id="muzzle-flash" class="muzzle-flash">
-          <svg viewBox="0 0 180 180" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <svg viewBox="0 0 160 160" fill="none" xmlns="http://www.w3.org/2000/svg">
             <defs>
               <radialGradient id="mfCore" cx="50%" cy="50%" r="50%">
                 <stop offset="0%" stop-color="#ffffff" stop-opacity="1" />
-                <stop offset="28%" stop-color="#fef08a" stop-opacity="0.98" />
-                <stop offset="60%" stop-color="#fb923c" stop-opacity="0.72" />
-                <stop offset="100%" stop-color="#ef4444" stop-opacity="0" />
+                <stop offset="26%" stop-color="#e0f2fe" stop-opacity="0.96" />
+                <stop offset="56%" stop-color="#38bdf8" stop-opacity="0.62" />
+                <stop offset="100%" stop-color="#0284c7" stop-opacity="0" />
               </radialGradient>
             </defs>
-            <circle cx="90" cy="90" r="68" fill="url(#mfCore)" />
-            <polygon points="90,4 102,72 174,88 103,104 92,176 78,104 6,90 77,74" fill="#fff7ed" opacity="0.94" />
-            <polygon points="32,28 92,76 150,30 104,90 150,152 90,104 30,150 76,90" fill="#00f0ff" opacity="0.6" />
+            <circle cx="80" cy="80" r="56" fill="url(#mfCore)" />
+            <polygon points="80,6 89,64 150,79 90,94 82,154 70,94 10,81 69,66" fill="#f8fafc" opacity="0.95" />
+            <polygon points="34,30 82,69 130,32 91,80 128,128 80,91 32,126 69,80" fill="#00f0ff" opacity="0.65" />
           </svg>
         </div>
 
-        <!-- Looking down the barrel axis from bottom-right toward screen center -->
-        <svg class="weapon-svg" viewBox="0 0 520 420" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <!-- 1. Pulse Carbine -->
+        <svg id="weapon-svg-carbine" class="weapon-svg weapon-variant active" viewBox="0 0 340 240" fill="none" xmlns="http://www.w3.org/2000/svg">
           <defs>
-            <linearGradient id="fppTop" x1="0.15" y1="0.08" x2="0.85" y2="0.95">
-              <stop offset="0%" stop-color="#475569" />
-              <stop offset="40%" stop-color="#273244" />
-              <stop offset="100%" stop-color="#111827" />
-            </linearGradient>
-            <linearGradient id="fppSide" x1="0.1" y1="0.2" x2="0.9" y2="0.9">
-              <stop offset="0%" stop-color="#1e293b" />
-              <stop offset="50%" stop-color="#0f172a" />
-              <stop offset="100%" stop-color="#070b14" />
-            </linearGradient>
-            <linearGradient id="fppBevel" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#94a3b8" />
-              <stop offset="45%" stop-color="#334155" />
+            <linearGradient id="gunTop" x1="0.12" y1="0.06" x2="0.88" y2="0.96">
+              <stop offset="0%" stop-color="#64748b" />
+              <stop offset="26%" stop-color="#334155" />
+              <stop offset="72%" stop-color="#1e293b" />
               <stop offset="100%" stop-color="#0f172a" />
             </linearGradient>
-            <linearGradient id="cyanCoil" x1="0" y1="0" x2="1" y2="1">
+            <linearGradient id="gunSide" x1="0.08" y1="0.15" x2="0.92" y2="0.92">
+              <stop offset="0%" stop-color="#1e293b" />
+              <stop offset="48%" stop-color="#0f172a" />
+              <stop offset="100%" stop-color="#070b14" />
+            </linearGradient>
+            <linearGradient id="gunBevel" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#cbd5e1" stop-opacity="0.92" />
+              <stop offset="45%" stop-color="#64748b" stop-opacity="0.85" />
+              <stop offset="100%" stop-color="#1e293b" stop-opacity="0.9" />
+            </linearGradient>
+            <linearGradient id="gunGrip" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#1b2434" />
+              <stop offset="100%" stop-color="#060911" />
+            </linearGradient>
+            <linearGradient id="opticLens" x1="0.1" y1="0" x2="0.9" y2="1">
+              <stop offset="0%" stop-color="#38bdf8" stop-opacity="0.28" />
+              <stop offset="52%" stop-color="#0ea5e9" stop-opacity="0.06" />
+              <stop offset="100%" stop-color="#00f0ff" stop-opacity="0.22" />
+            </linearGradient>
+            <linearGradient id="railGlow" x1="0" y1="0" x2="1" y2="1">
               <stop offset="0%" stop-color="#e0f2fe" />
-              <stop offset="45%" stop-color="#00f0ff" />
+              <stop offset="40%" stop-color="#00f0ff" />
               <stop offset="100%" stop-color="#0284c7" />
             </linearGradient>
-            <linearGradient id="sightGlass" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#00f0ff" stop-opacity="0.34" />
-              <stop offset="50%" stop-color="#38bdf8" stop-opacity="0.12" />
-              <stop offset="100%" stop-color="#00f0ff" stop-opacity="0.28" />
-            </linearGradient>
-            <linearGradient id="gloveGrad" x1="0" y1="0" x2="1" y2="1">
-              <stop offset="0%" stop-color="#374151" />
-              <stop offset="100%" stop-color="#0b101b" />
-            </linearGradient>
-            <filter id="neonGlow" x="-40%" y="-40%" width="180%" height="180%">
-              <feGaussianBlur stdDeviation="3.5" result="blur" />
+            <filter id="fppGlow" x="-40%" y="-40%" width="180%" height="180%">
+              <feGaussianBlur stdDeviation="2.2" result="blur" />
               <feMerge>
                 <feMergeNode in="blur" />
                 <feMergeNode in="SourceGraphic" />
@@ -398,86 +442,157 @@
             </filter>
           </defs>
 
-          <!-- Tactical ambient shadow under rifle -->
-          <path d="M165 210 L420 420 L520 420 L520 330 L240 160 Z" fill="#000" opacity="0.35" />
+          <!-- Subtle lower grip / mag housing anchoring bottom edge -->
+          <path d="M188 158 L256 144 L318 240 L204 240 L176 176 Z" fill="url(#gunGrip)" />
+          <path d="M196 172 L252 160 L294 240 L220 240 Z" fill="#0b1120" opacity="0.9" />
+          <!-- Grip diagonal micro-serrations -->
+          <path d="M214 196 L246 188 M222 208 L255 200 M230 220 L264 212 M238 232 L273 224" stroke="#334155" stroke-width="1.2" opacity="0.55" />
 
-          <!-- Forward Muzzle Brake & Inner Bore (pointing directly forward-away toward crosshair) -->
-          <polygon points="56,36 96,36 118,58 106,86 70,84 48,60" fill="#111827" stroke="#64748b" stroke-width="2" />
-          <ellipse cx="78" cy="56" rx="14" ry="12" transform="rotate(-14 78 56)" fill="#05080f" stroke="#00f0ff" stroke-width="1.6" opacity="0.9" />
-          <ellipse cx="77" cy="55" rx="6" ry="5" transform="rotate(-14 77 55)" fill="#00f0ff" opacity="0.32" />
+          <!-- Twin-rail forward muzzle compensator aimed at (68, 22) -->
+          <polygon points="56,14 78,12 88,24 80,36 58,34 48,22" fill="#0f172a" />
+          <polygon points="60,15 76,14 82,21 66,22" fill="#475569" opacity="0.8" />
+          <ellipse cx="68" cy="22" rx="7.2" ry="6.2" transform="rotate(-12 68 22)" fill="#020617" stroke="#475569" stroke-width="1" />
+          <ellipse cx="68" cy="22" rx="3.4" ry="2.8" transform="rotate(-12 68 22)" fill="#00f0ff" opacity="0.28" />
 
-          <!-- Tapered Forward Barrel Shroud (Left / Lower perspective side) -->
-          <polygon points="72,82 114,56 320,210 264,340 144,200" fill="url(#fppSide)" stroke="#334155" stroke-width="2" />
+          <!-- Lower left side chassis (tapered foreshortening) -->
+          <polygon points="58,33 84,25 224,138 192,172 86,62" fill="url(#gunSide)" />
 
-          <!-- Glowing Plasma Coils visible inside left shroud cooling vents -->
-          <g filter="url(#neonGlow)">
-            <polygon points="104,96 132,102 152,130 124,124" fill="url(#cyanCoil)" opacity="0.9" />
-            <polygon points="134,128 166,136 190,168 158,159" fill="url(#cyanCoil)" opacity="0.92" />
-            <polygon points="168,166 206,176 232,212 194,201" fill="url(#cyanCoil)" opacity="0.95" />
+          <!-- Twin-rail upper slide left/right planes -->
+          <polygon points="64,29 88,20 282,126 322,162 292,190 198,144" fill="url(#gunTop)" />
+          <!-- Left twin rail chamfer highlight -->
+          <polygon points="62,27 72,24 214,132 204,136" fill="url(#gunBevel)" opacity="0.6" />
+          <!-- Right top bevel armor edge -->
+          <polygon points="88,20 100,24 316,146 322,162 282,126" fill="url(#gunBevel)" opacity="0.72" />
+          <!-- Center recessed barrel flute -->
+          <polygon points="82,26 88,24 228,122 218,126" fill="#090f1d" opacity="0.85" />
+
+          <!-- Sleek glowing cyan energy rail groove along left side of slide -->
+          <g filter="url(#fppGlow)">
+            <line x1="88" y1="54" x2="188" y2="132" stroke="url(#railGlow)" stroke-width="2.2" stroke-linecap="round" opacity="0.92" />
+            <circle cx="84" cy="51" r="1.4" fill="#e0f2fe" />
           </g>
-          <!-- Slanted metal louver ribs over plasma core -->
-          <path d="M100 94 L128 128 M132 124 L164 164 M168 162 L202 206 M206 204 L244 252" stroke="#0f172a" stroke-width="7" />
+          <!-- Slide cooling vents -->
+          <path d="M104 44 L112 50 M118 55 L126 61 M132 66 L140 72 M146 77 L154 83" stroke="#070b14" stroke-width="3" stroke-linecap="round" opacity="0.75" />
 
-          <!-- Left-side crimson tactical accent strip along receiver -->
-          <polygon points="212,248 258,284 282,356 238,320" fill="#1e293b" stroke="#475569" stroke-width="1.5" />
-          <line x1="224" y1="262" x2="262" y2="322" stroke="#ff2a55" stroke-width="4" stroke-linecap="round" filter="url(#neonGlow)" />
+          <!-- Front blade iron sight -->
+          <polygon points="82,20 90,18 96,24 88,26" fill="#334155" />
+          <circle cx="89" cy="19" r="1.3" fill="#00f0ff" filter="url(#fppGlow)" />
 
-          <!-- Main Upper Receiver Top Plane (foreshortened trapezoid converging to muzzle) -->
-          <polygon points="94,40 146,34 452,202 520,256 520,398 318,376 112,72" fill="url(#fppTop)" stroke="#64748b" stroke-width="2" />
-
-          <!-- Right-side Bevel Armor Plate -->
-          <polygon points="146,34 176,46 520,236 520,268 452,202" fill="url(#fppBevel)" opacity="0.95" />
-          <polygon points="344,174 448,236 472,262 368,200" fill="#0f172a" stroke="#00f0ff" stroke-width="1.2" opacity="0.7" />
-
-          <!-- Picatinny Rail Teeth converging cleanly in perspective -->
-          <g fill="#0f172a" stroke="#475569" stroke-width="1" opacity="0.88">
-            <polygon points="122,52 142,46 154,54 134,61" />
-            <polygon points="144,68 168,61 182,70 158,78" />
-            <polygon points="170,86 198,78 214,89 186,98" />
-            <polygon points="200,108 232,98 250,111 218,122" />
-            <polygon points="234,132 270,121 292,137 254,149" />
-            <polygon points="338,208 386,192 414,213 364,230" />
-            <polygon points="384,242 436,225 466,248 412,266" />
+          <!-- Subtle top rail slots converging toward muzzle -->
+          <g fill="#090e1a" opacity="0.78">
+            <polygon points="104,40 116,36 123,41 111,45" />
+            <polygon points="122,52 135,48 143,54 130,58" />
+            <polygon points="142,66 156,61 165,68 151,73" />
+            <polygon points="222,126 244,119 256,129 234,136" />
           </g>
 
-          <!-- Holographic Reflex Sight Housing (mounted in true perspective along top rail) -->
+          <!-- Low-profile compact holographic reflex sight -->
           <g>
-            <!-- Sight Base Mount -->
-            <polygon points="248,144 338,118 408,176 318,214" fill="#111827" stroke="#64748b" stroke-width="2" />
-            <!-- Sight Protective Hood Arch -->
-            <path d="M262 146 L272 86 L342 66 L396 112 L386 174 L366 182 L374 122 L334 86 L286 100 L278 152 Z" fill="url(#fppBevel)" stroke="#94a3b8" stroke-width="1.8" />
-            <!-- Translucent Holo Glass Lens -->
-            <polygon points="282,148 290,102 334,88 370,120 362,174" fill="url(#sightGlass)" stroke="#00f0ff" stroke-width="1.4" />
-            <!-- Projected Glowing Cyan Reticle inside the Holo Sight -->
-            <g filter="url(#neonGlow)" opacity="0.92">
-              <ellipse cx="326" cy="130" rx="18" ry="15" transform="rotate(-14 326 130)" stroke="#00f0ff" stroke-width="1.8" stroke-dasharray="18 8" />
-              <circle cx="326" cy="130" r="2.8" fill="#ff2a55" />
+            <!-- Low mount plate -->
+            <polygon points="160,86 212,72 246,102 194,120" fill="#0f172a" />
+            <!-- Sleek thin titanium sight hood -->
+            <path d="M168 88 L174 56 L216 45 L242 69 L236 104 L228 107 L233 72 L212 54 L181 62 L176 91 Z" fill="url(#gunBevel)" />
+            <!-- Inner shadow rim -->
+            <path d="M176 90 L181 62 L212 54 L233 72 L228 105" stroke="#0f172a" stroke-width="1.2" opacity="0.75" />
+            <!-- Tinted optic glass -->
+            <polygon points="178,89 182,63 211,55 231,73 226,104" fill="url(#opticLens)" stroke="#00f0ff" stroke-width="0.9" stroke-opacity="0.65" />
+            <!-- Subtle glass reflection -->
+            <line x1="186" y1="67" x2="201" y2="61" stroke="#ffffff" stroke-width="1.4" opacity="0.28" stroke-linecap="round" />
+            <!-- Projected cyan tritium dots + tiny center red dot -->
+            <g filter="url(#fppGlow)">
+              <circle cx="187" cy="84" r="1.4" fill="#00f0ff" opacity="0.9" />
+              <circle cx="221" cy="76" r="1.4" fill="#00f0ff" opacity="0.9" />
+              <circle cx="204" cy="78" r="2.1" fill="#ff2a55" />
             </g>
-            <!-- Top glass sheen highlight -->
-            <line x1="296" y1="108" x2="318" y2="98" stroke="#ffffff" stroke-width="2" opacity="0.35" stroke-linecap="round" />
           </g>
 
-          <!-- Rear Receiver Digital Telemetry Panel -->
-          <polygon points="366,274 446,246 492,294 412,326" fill="#090f1d" stroke="#00f0ff" stroke-width="1.6" />
-          <g fill="#00f0ff" opacity="0.9" filter="url(#neonGlow)">
-            <rect x="404" y="274" width="22" height="5" rx="1.5" transform="rotate(-19 404 274)" />
-            <rect x="412" y="286" width="32" height="5" rx="1.5" transform="rotate(-19 412 286)" opacity="0.65" />
-            <rect x="420" y="298" width="16" height="5" rx="1.5" transform="rotate(-19 420 298)" fill="#ff2a55" />
+          <!-- Rear brushed-metal backplate & subtle charge indicator strip -->
+          <polygon points="234,158 294,136 334,174 334,240 278,240" fill="#111827" />
+          <polygon points="244,162 292,144 322,172 272,192" fill="#090f1d" />
+          <g filter="url(#fppGlow)">
+            <line x1="258" y1="169" x2="286" y2="158" stroke="#00f0ff" stroke-width="2.4" stroke-linecap="round" />
+            <line x1="265" y1="178" x2="296" y2="166" stroke="#38bdf8" stroke-width="2" stroke-linecap="round" opacity="0.7" />
+            <circle cx="305" cy="171" r="1.8" fill="#4ade80" />
           </g>
+          <!-- Crisp outer brushed metallic edge catchlight -->
+          <path d="M64 29 L160 88 M242 106 L322 162" stroke="#cbd5e1" stroke-width="0.9" opacity="0.45" />
+        </svg>
 
-          <!-- Charging Handle & Side Rail Detail -->
-          <polygon points="444,322 520,294 520,420 434,420" fill="#0f172a" stroke="#475569" stroke-width="2" />
-          <line x1="468" y1="312" x2="520" y2="364" stroke="#00f0ff" stroke-width="3" opacity="0.65" />
+        <!-- 2. Nova Shotgun (wide heavy twin-bore tactical pump) -->
+        <svg id="weapon-svg-shotgun" class="weapon-svg weapon-variant" viewBox="0 0 340 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="sgBody" x1="0.1" y1="0.05" x2="0.9" y2="0.95">
+              <stop offset="0%" stop-color="#57534e" />
+              <stop offset="40%" stop-color="#292524" />
+              <stop offset="100%" stop-color="#0c0a09" />
+            </linearGradient>
+            <linearGradient id="sgHeat" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#fed7aa" />
+              <stop offset="45%" stop-color="#f97316" />
+              <stop offset="100%" stop-color="#9a3412" />
+            </linearGradient>
+          </defs>
+          <!-- Stock / Grip -->
+          <path d="M180 156 L262 140 L328 240 L204 240 L166 178 Z" fill="#1c1917" />
+          <path d="M210 198 L252 188 M222 214 L265 204 M234 228 L278 218" stroke="#f97316" stroke-width="1.8" opacity="0.55" />
+          <!-- Wide twin-bore muzzle -->
+          <polygon points="48,14 90,10 104,28 92,48 54,46 40,28" fill="#1c1917" stroke="#78716c" stroke-width="1.5" />
+          <ellipse cx="64" cy="28" rx="8.5" ry="7.2" fill="#09090b" stroke="#f97316" stroke-width="1.2" />
+          <ellipse cx="82" cy="26" rx="8" ry="6.8" fill="#09090b" stroke="#f97316" stroke-width="1.2" />
+          <!-- Chunky vented receiver -->
+          <polygon points="56,42 94,16 306,136 334,174 282,202 180,148" fill="url(#sgBody)" stroke="#78716c" stroke-width="1.2" />
+          <polygon points="82,42 104,34 268,136 244,148" fill="#1c1917" opacity="0.88" />
+          <!-- Glowing thermal barrel strip -->
+          <line x1="94" y1="54" x2="210" y2="128" stroke="url(#sgHeat)" stroke-width="4" stroke-linecap="round" />
+          <path d="M114 58 L126 66 M136 72 L148 80 M158 86 L170 94 M180 100 L192 108" stroke="#0c0a09" stroke-width="5" />
+          <!-- Ribbed pump handguard -->
+          <polygon points="104,64 140,48 218,108 178,128" fill="#292524" stroke="#a8a29e" stroke-width="1" />
+          <path d="M126 62 L152 50 M142 74 L168 62 M158 86 L184 74" stroke="#0c0a09" stroke-width="3" />
+          <!-- Rear orange shell counter -->
+          <polygon points="242,162 296,142 326,174 272,196" fill="#09090b" stroke="#f97316" stroke-width="1.4" />
+          <circle cx="268" cy="172" r="3" fill="#fb923c" />
+          <circle cx="281" cy="167" r="3" fill="#fb923c" />
+          <circle cx="294" cy="162" r="3" fill="#fb923c" opacity="0.35" />
+        </svg>
 
-          <!-- Tactical Gloved Support Hand wrapping bottom grip -->
-          <path d="M188 268 C218 248, 256 266, 272 298 L334 420 L236 420 L190 326 C178 302, 174 282, 188 268 Z" fill="url(#gloveGrad)" stroke="#475569" stroke-width="2" />
-          <path d="M204 282 Q232 276 248 304" stroke="#64748b" stroke-width="2" opacity="0.5" />
-          <path d="M214 310 Q246 304 264 334" stroke="#64748b" stroke-width="2" opacity="0.4" />
+        <!-- 3. Rail Sniper (long slender magnetic accelerator + tubular scope) -->
+        <svg id="weapon-svg-sniper" class="weapon-svg weapon-variant" viewBox="0 0 340 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="snBody" x1="0.1" y1="0.05" x2="0.9" y2="0.95">
+              <stop offset="0%" stop-color="#4c1d95" />
+              <stop offset="35%" stop-color="#1e1b4b" />
+              <stop offset="100%" stop-color="#09090f" />
+            </linearGradient>
+            <linearGradient id="snCore" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f5d0fe" />
+              <stop offset="50%" stop-color="#a855f7" />
+              <stop offset="100%" stop-color="#6d28d9" />
+            </linearGradient>
+          </defs>
+          <!-- Slender split rail barrel pointing precisely at (62, 16) -->
+          <polygon points="48,14 60,10 218,116 206,124" fill="#1e293b" stroke="#94a3b8" stroke-width="1" />
+          <polygon points="68,8 80,6 244,108 232,114" fill="#334155" stroke="#cbd5e1" stroke-width="1" />
+          <!-- Magnetic violet plasma beam channel between split rails -->
+          <line x1="64" y1="12" x2="220" y2="114" stroke="url(#snCore)" stroke-width="4" stroke-linecap="round" />
+          <!-- Main receiver & grip -->
+          <path d="M198 148 L268 134 L334 240 L216 240 L182 174 Z" fill="#0f172a" />
+          <polygon points="150,94 214,76 322,150 334,186 266,204 172,138" fill="url(#snBody)" stroke="#a855f7" stroke-width="1.2" />
+          <!-- Long cylindrical precision scope -->
+          <polygon points="168,72 222,52 288,100 234,126" fill="#0f172a" stroke="#cbd5e1" stroke-width="1.3" />
+          <ellipse cx="258" cy="112" rx="22" ry="18" transform="rotate(-22 258 112)" fill="#020617" stroke="#a855f7" stroke-width="2" />
+          <ellipse cx="258" cy="112" rx="14" ry="11" transform="rotate(-22 258 112)" fill="#581c87" opacity="0.45" stroke="#e879f9" stroke-width="1" />
+          <circle cx="258" cy="112" r="2.2" fill="#f0abfc" />
+          <!-- Charge indicator -->
+          <line x1="256" y1="168" x2="298" y2="152" stroke="#e879f9" stroke-width="2.6" stroke-linecap="round" />
         </svg>
       </div>
 
-      <!-- Right Edge: Ammo Counter & Reload -->
+      <!-- Right Edge: Weapon Switcher + Ammo Counter & Reload -->
       <div class="hud-ammo-rail">
+        <button id="btn-switch-weapon" class="weapon-switch-btn" type="button" aria-label="Đổi vũ khí">
+          <span id="hud-weapon-name">PULSE</span>
+          <small>↻ ĐỔI</small>
+        </button>
         <div class="ammo-text">
           <span id="hud-ammo-cur">21</span><small>/<span id="hud-ammo-max">21</span></small>
         </div>
@@ -530,6 +645,7 @@
         <div class="modal-actions">
           <button id="btn-resume" class="btn btn-primary btn-block" type="button">Tiếp tục chiến đấu</button>
           <button id="btn-toggle-boxes" class="btn btn-ghost btn-block" type="button">Debug Hitbox: BẬT</button>
+          <button id="btn-toggle-weapon" class="btn btn-ghost btn-block" type="button">Hiển thị súng: BẬT</button>
           <button id="btn-exit-match" class="btn btn-danger btn-block" type="button">Rời trận đấu</button>
         </div>
       </div>
