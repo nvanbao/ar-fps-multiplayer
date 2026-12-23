@@ -1,10 +1,13 @@
 import { audioManager } from './audioManager.js';
+import { WEAPON_ORDER, getWeapon } from '../config/weapons.js';
 
-const MAX_AMMO = 21;
-const RELOAD_MS = 1400;
-const FIRE_COOLDOWN_MS = 160;
 const HEAL_AMOUNT = 150;
 const HEAL_COOLDOWN_SEC = 15;
+const SHIELD_DURATION_MS = 5000;
+const SHIELD_COOLDOWN_SEC = 20;
+const GRENADE_DAMAGE = 52;
+const GRENADE_COOLDOWN_SEC = 18;
+const GRENADE_FUSE_MS = 650;
 const RESPAWN_SEC = 5;
 const SPAWN_PROTECT_MS = 3000;
 
@@ -23,8 +26,9 @@ function safeVibrate(pattern) {
 }
 
 /**
- * Handles in-game HUD, strict client fireRate/reload/dead locks, AIM zoom,
- * Heal skill (atomic), 3s Spawn Protection, floating damage, hitmarker, kill feed.
+ * Handles in-game HUD, multi-weapon switching (Carbine/Shotgun/Sniper),
+ * ADS/Sniper Scope, Heal/Shield/Grenade skills, 3D directional damage feedback,
+ * Spawn Protection, floating damage numbers, hitmarker & kill feed.
  */
 export class CombatHud {
   constructor({ cameraAI, roomManager, onStatsUpdate }) {
@@ -35,6 +39,9 @@ export class CombatHud {
     this.el = {
       stage: document.getElementById('camera-stage'),
       vignette: document.getElementById('damage-vignette'),
+      damageDirection: document.getElementById('damage-direction'),
+      grenadeFx: document.getElementById('grenade-fx'),
+      sniperScope: document.getElementById('sniper-scope'),
       shieldVignette: document.getElementById('shield-vignette'),
       shieldBadge: document.getElementById('spawn-protect-badge'),
       hpFill: document.getElementById('hud-hp-fill'),
@@ -42,16 +49,27 @@ export class CombatHud {
       ammoCur: document.getElementById('hud-ammo-cur'),
       ammoMax: document.getElementById('hud-ammo-max'),
       ammoFill: document.getElementById('hud-ammo-fill'),
+      weaponName: document.getElementById('hud-weapon-name'),
+      btnSwitchWeapon: document.getElementById('btn-switch-weapon'),
       reloadBanner: document.getElementById('reload-banner'),
       crosshair: document.getElementById('crosshair'),
       hitmarker: document.getElementById('hitmarker'),
       floatLayer: document.getElementById('floating-damage-layer'),
       weaponRig: document.getElementById('weapon-rig'),
       muzzleFlash: document.getElementById('muzzle-flash'),
+      weaponSvgs: {
+        carbine: document.getElementById('weapon-svg-carbine'),
+        shotgun: document.getElementById('weapon-svg-shotgun'),
+        sniper: document.getElementById('weapon-svg-sniper')
+      },
       btnFire: document.getElementById('btn-fire'),
       btnAim: document.getElementById('btn-aim'),
       btnHeal: document.getElementById('btn-heal'),
       healBadge: document.getElementById('heal-cooldown'),
+      btnShield: document.getElementById('btn-shield'),
+      shieldCooldownBadge: document.getElementById('shield-cooldown'),
+      btnGrenade: document.getElementById('btn-grenade'),
+      grenadeCooldownBadge: document.getElementById('grenade-cooldown'),
       respawnOverlay: document.getElementById('respawn-overlay'),
       respawnKiller: document.getElementById('respawn-killer'),
       respawnTimer: document.getElementById('respawn-timer'),
@@ -60,7 +78,12 @@ export class CombatHud {
       deaths: document.getElementById('hud-deaths')
     };
 
-    this.ammo = MAX_AMMO;
+    this.weaponId = 'carbine';
+    this.weaponAmmo = {
+      carbine: getWeapon('carbine').maxAmmo,
+      shotgun: getWeapon('shotgun').maxAmmo,
+      sniper: getWeapon('sniper').maxAmmo
+    };
     this.reloading = false;
     this.aiming = false;
     this.lastFireAt = 0;
@@ -70,39 +93,113 @@ export class CombatHud {
     this.deaths = 0;
     this.alive = true;
     this.spawnProtectedUntil = 0;
+    this.shieldUntil = 0;
+
     this.healRemaining = 0;
+    this.shieldRemaining = 0;
+    this.grenadeRemaining = 0;
     this.healInterval = null;
+    this.shieldInterval = null;
+    this.grenadeInterval = null;
+    this.grenadeFuseTimeout = null;
     this.respawnInterval = null;
     this.reloadTimeout = null;
-    this.shieldTimeout = null;
+    this.shieldVisualTimeout = null;
+    this.dirTimeout = null;
     this.enabled = false;
   }
 
-  resetForMatch(maxHp = 500) {
+  get currentWeapon() {
+    return getWeapon(this.weaponId);
+  }
+
+  get ammo() {
+    return this.weaponAmmo[this.weaponId] ?? this.currentWeapon.maxAmmo;
+  }
+
+  set ammo(val) {
+    this.weaponAmmo[this.weaponId] = Math.max(0, Math.min(this.currentWeapon.maxAmmo, val));
+  }
+
+  setWeapon(weaponId, playSound = false) {
+    const w = getWeapon(weaponId);
+    if (this.reloading) {
+      clearTimeout(this.reloadTimeout);
+      this.reloadTimeout = null;
+      this.reloading = false;
+      this.el.reloadBanner.classList.add('hidden');
+      this.el.weaponRig.classList.remove('reloading');
+    }
+
+    this.weaponId = w.id;
+    Object.entries(this.el.weaponSvgs).forEach(([id, svg]) => {
+      if (svg) svg.classList.toggle('active', id === w.id);
+    });
+    if (this.el.weaponName) {
+      this.el.weaponName.textContent = w.shortName;
+      this.el.weaponName.style.color = w.accent;
+    }
+    if (this.el.btnSwitchWeapon) {
+      this.el.btnSwitchWeapon.style.borderColor = w.accent;
+    }
+
+    if (playSound) {
+      audioManager.playWeaponSwitch();
+      this._pulseClass(this.el.weaponRig, 'swapping', 220);
+    }
+
+    this._applyAimVisuals();
+    this.renderAmmo();
+    this._syncFireButtonState();
+  }
+
+  cycleWeapon() {
+    if (!this.alive) return;
+    const idx = WEAPON_ORDER.indexOf(this.weaponId);
+    const nextId = WEAPON_ORDER[(idx + 1) % WEAPON_ORDER.length];
+    this.setWeapon(nextId, true);
+    this.roomManager.updatePlayerState({ weapon: nextId }).catch(() => {});
+  }
+
+  resetForMatch(maxHp = 500, initialWeapon = this.weaponId) {
     this.maxHp = maxHp;
     this.hp = maxHp;
-    this.ammo = MAX_AMMO;
+    this.weaponAmmo = {
+      carbine: getWeapon('carbine').maxAmmo,
+      shotgun: getWeapon('shotgun').maxAmmo,
+      sniper: getWeapon('sniper').maxAmmo
+    };
     this.kills = 0;
     this.deaths = 0;
     this.alive = true;
     this.reloading = false;
     this.aiming = false;
     this.spawnProtectedUntil = 0;
+    this.shieldUntil = 0;
     this.healRemaining = 0;
+    this.shieldRemaining = 0;
+    this.grenadeRemaining = 0;
     this.clearTimers();
 
     this.el.stage.classList.remove('zoomed', 'dead');
+    this.el.stage.style.transform = '';
     this.el.crosshair.classList.remove('aiming', 'bloom');
-    this.el.weaponRig.classList.remove('aiming', 'reloading', 'recoil');
+    this.el.sniperScope?.classList.add('hidden');
+    this.el.weaponRig.classList.remove('aiming', 'reloading', 'recoil', 'swapping');
     this.el.btnAim.classList.remove('active');
     this.el.btnHeal.disabled = false;
     this.el.healBadge.classList.add('hidden');
+    if (this.el.btnShield) this.el.btnShield.disabled = false;
+    this.el.shieldCooldownBadge?.classList.add('hidden');
+    if (this.el.btnGrenade) this.el.btnGrenade.disabled = false;
+    this.el.grenadeCooldownBadge?.classList.add('hidden');
     this.el.reloadBanner.classList.add('hidden');
     this.el.respawnOverlay.classList.add('hidden');
     this.el.shieldVignette.classList.remove('active');
     this.el.shieldBadge.classList.add('hidden');
     this.el.killFeed.innerHTML = '';
 
+    this.setWeapon(initialWeapon, false);
     this.cameraAI.setInferencePaused(false);
     this.renderHp();
     this.renderAmmo();
@@ -129,7 +226,8 @@ export class CombatHud {
     const nextAlive = player.alive ?? this.hp > 0;
     const wasAlive = this.alive;
     this.alive = nextAlive;
-    this.spawnProtectedUntil = player.spawnProtectedUntil || this.spawnProtectedUntil;
+    this.spawnProtectedUntil = Math.max(this.spawnProtectedUntil, player.spawnProtectedUntil || 0);
+    this.shieldUntil = Math.max(this.shieldUntil, player.shieldUntil || 0);
 
     this.renderHp();
     this.renderKD();
@@ -144,15 +242,19 @@ export class CombatHud {
   }
 
   _updateShieldVisual() {
-    const remaining = this.spawnProtectedUntil - this.roomManager.getServerNow();
-    if (remaining > 0 && this.alive) {
+    const now = this.roomManager.getServerNow();
+    const spawnRem = this.spawnProtectedUntil - now;
+    const energyRem = this.shieldUntil - now;
+    const maxRem = Math.max(spawnRem, energyRem);
+
+    if (maxRem > 0 && this.alive) {
       this.el.shieldVignette.classList.add('active');
+      this.el.shieldBadge.textContent = spawnRem >= energyRem ? '⚡ BẤT TỬ' : '🛡 KHIÊN -60%';
       this.el.shieldBadge.classList.remove('hidden');
-      clearTimeout(this.shieldTimeout);
-      this.shieldTimeout = setTimeout(() => {
-        this.el.shieldVignette.classList.remove('active');
-        this.el.shieldBadge.classList.add('hidden');
-      }, remaining);
+      clearTimeout(this.shieldVisualTimeout);
+      this.shieldVisualTimeout = setTimeout(() => {
+        this._updateShieldVisual();
+      }, Math.min(maxRem + 60, 5200));
     } else {
       this.el.shieldVignette.classList.remove('active');
       this.el.shieldBadge.classList.add('hidden');
@@ -160,22 +262,28 @@ export class CombatHud {
   }
 
   clearTimers() {
-    if (this.healInterval) {
-      clearInterval(this.healInterval);
-      this.healInterval = null;
-    }
-    if (this.respawnInterval) {
-      clearInterval(this.respawnInterval);
-      this.respawnInterval = null;
-    }
-    if (this.reloadTimeout) {
-      clearTimeout(this.reloadTimeout);
-      this.reloadTimeout = null;
-    }
-    if (this.shieldTimeout) {
-      clearTimeout(this.shieldTimeout);
-      this.shieldTimeout = null;
-    }
+    [
+      'healInterval',
+      'shieldInterval',
+      'grenadeInterval',
+      'respawnInterval'
+    ].forEach((k) => {
+      if (this[k]) {
+        clearInterval(this[k]);
+        this[k] = null;
+      }
+    });
+    [
+      'reloadTimeout',
+      'shieldVisualTimeout',
+      'grenadeFuseTimeout',
+      'dirTimeout'
+    ].forEach((k) => {
+      if (this[k]) {
+        clearTimeout(this[k]);
+        this[k] = null;
+      }
+    });
   }
 
   renderHp() {
@@ -187,9 +295,10 @@ export class CombatHud {
   }
 
   renderAmmo() {
+    const max = this.currentWeapon.maxAmmo;
     this.el.ammoCur.textContent = String(this.ammo);
-    this.el.ammoMax.textContent = String(MAX_AMMO);
-    this.el.ammoFill.style.height = `${(this.ammo / MAX_AMMO) * 100}%`;
+    this.el.ammoMax.textContent = String(max);
+    this.el.ammoFill.style.height = `${(this.ammo / max) * 100}%`;
   }
 
   renderKD() {
@@ -197,16 +306,25 @@ export class CombatHud {
     this.el.deaths.textContent = String(this.deaths);
   }
 
-  toggleAim() {
-    this.aiming = !this.aiming;
+  _applyAimVisuals() {
+    const w = this.currentWeapon;
+    const zoom = this.aiming ? w.zoomScale : 1;
     this.el.stage.classList.toggle('zoomed', this.aiming);
+    this.el.stage.style.transform = this.aiming ? `scale(${zoom})` : '';
     this.el.crosshair.classList.toggle('aiming', this.aiming);
     this.el.weaponRig.classList.toggle('aiming', this.aiming);
     this.el.btnAim.classList.toggle('active', this.aiming);
+    this.el.sniperScope?.classList.toggle('hidden', !(this.aiming && w.hasScope));
+  }
+
+  toggleAim() {
+    this.aiming = !this.aiming;
+    this._applyAimVisuals();
   }
 
   triggerReload() {
-    if (!this.enabled || !this.alive || this.reloading || this.ammo >= MAX_AMMO) return;
+    const w = this.currentWeapon;
+    if (!this.enabled || !this.alive || this.reloading || this.ammo >= w.maxAmmo) return;
     this.reloading = true;
     this.el.reloadBanner.classList.remove('hidden');
     this.el.weaponRig.classList.add('reloading');
@@ -214,13 +332,33 @@ export class CombatHud {
     audioManager.playReload();
 
     this.reloadTimeout = setTimeout(() => {
-      this.ammo = MAX_AMMO;
+      this.ammo = w.maxAmmo;
       this.reloading = false;
       this.el.reloadBanner.classList.add('hidden');
       this.el.weaponRig.classList.remove('reloading');
       this.renderAmmo();
       this._syncFireButtonState();
-    }, RELOAD_MS);
+    }, w.reloadMs);
+  }
+
+  _startCooldown(btnEl, badgeEl, seconds, timerProp, remainingProp) {
+    this[remainingProp] = seconds;
+    if (btnEl) btnEl.disabled = true;
+    if (badgeEl) {
+      badgeEl.textContent = String(seconds);
+      badgeEl.classList.remove('hidden');
+    }
+    this[timerProp] = setInterval(() => {
+      this[remainingProp] -= 1;
+      if (this[remainingProp] <= 0) {
+        clearInterval(this[timerProp]);
+        this[timerProp] = null;
+        if (btnEl) btnEl.disabled = false;
+        badgeEl?.classList.add('hidden');
+      } else if (badgeEl) {
+        badgeEl.textContent = String(this[remainingProp]);
+      }
+    }, 1000);
   }
 
   async triggerHeal() {
@@ -240,29 +378,82 @@ export class CombatHud {
       false,
       '#4ade80'
     );
+    this._startCooldown(
+      this.el.btnHeal,
+      this.el.healBadge,
+      HEAL_COOLDOWN_SEC,
+      'healInterval',
+      'healRemaining'
+    );
+  }
 
-    this.healRemaining = HEAL_COOLDOWN_SEC;
-    this.el.btnHeal.disabled = true;
-    this.el.healBadge.textContent = String(this.healRemaining);
-    this.el.healBadge.classList.remove('hidden');
+  async triggerShield() {
+    if (!this.enabled || !this.alive || this.shieldRemaining > 0) return;
+    audioManager.playShieldActivate();
+    safeVibrate([25, 25, 40]);
 
-    this.healInterval = setInterval(() => {
-      this.healRemaining -= 1;
-      if (this.healRemaining <= 0) {
-        clearInterval(this.healInterval);
-        this.healInterval = null;
-        this.el.btnHeal.disabled = false;
-        this.el.healBadge.classList.add('hidden');
-      } else {
-        this.el.healBadge.textContent = String(this.healRemaining);
+    const shieldUntil = await this.roomManager.activateShield(SHIELD_DURATION_MS);
+    if (shieldUntil) {
+      this.shieldUntil = shieldUntil;
+      this._updateShieldVisual();
+    }
+    this.spawnFloatingText(
+      'KHIÊN BẬT (-60%)',
+      window.innerWidth * 0.25,
+      window.innerHeight * 0.6,
+      false,
+      '#38bdf8'
+    );
+    this._startCooldown(
+      this.el.btnShield,
+      this.el.shieldCooldownBadge,
+      SHIELD_COOLDOWN_SEC,
+      'shieldInterval',
+      'shieldRemaining'
+    );
+  }
+
+  async triggerGrenade() {
+    if (!this.enabled || !this.alive || this.grenadeRemaining > 0) return;
+    audioManager.playGrenadeThrow();
+    safeVibrate(30);
+
+    this.spawnFloatingText(
+      'EMP ĐÃ NÉM!',
+      window.innerWidth * 0.5,
+      window.innerHeight * 0.62,
+      false,
+      '#fb923c'
+    );
+    this._startCooldown(
+      this.el.btnGrenade,
+      this.el.grenadeCooldownBadge,
+      GRENADE_COOLDOWN_SEC,
+      'grenadeInterval',
+      'grenadeRemaining'
+    );
+
+    this.grenadeFuseTimeout = setTimeout(async () => {
+      if (!this.enabled) return;
+      audioManager.playGrenadeExplode(0, 1.15);
+      this._pulseClass(this.el.grenadeFx, 'boom', 460);
+      safeVibrate([60, 30, 80]);
+
+      const { hits } = await this.roomManager.sendGrenadeEvent({ damage: GRENADE_DAMAGE });
+      if (hits.length > 0) {
+        const cx = window.innerWidth / 2;
+        const cy = window.innerHeight / 2;
+        this._showHitmarker(false);
+        this.spawnFloatingText(`EMP ×${hits.length} (-${hits[0].damage})`, cx, cy - 28, true, '#fb923c');
       }
-    }, 1000);
+    }, GRENADE_FUSE_MS);
   }
 
   async fire() {
     if (!this.enabled || !this.alive || this.reloading) return;
+    const w = this.currentWeapon;
     const now = performance.now();
-    if (now - this.lastFireAt < FIRE_COOLDOWN_MS) return;
+    if (now - this.lastFireAt < w.fireCooldownMs) return;
     if (this.ammo <= 0) {
       this.triggerReload();
       return;
@@ -272,18 +463,21 @@ export class CombatHud {
     this.ammo -= 1;
     this.renderAmmo();
 
-    audioManager.playShoot();
-    this._pulseClass(this.el.weaponRig, 'recoil');
-    this._pulseClass(this.el.muzzleFlash, 'fire');
+    audioManager.playShoot(w.id);
+    this._pulseClass(this.el.weaponRig, 'recoil', 150);
+    this._pulseClass(this.el.muzzleFlash, 'fire', 95);
     this._pulseClass(this.el.crosshair, 'bloom', 110);
 
     const cx = window.innerWidth / 2;
     const cy = window.innerHeight / 2;
-    const zoomScale = this.aiming ? 1.38 : 1;
-    const result = this.cameraAI.checkCrosshairHit(cx, cy, zoomScale);
+    const zoomScale = this.aiming ? w.zoomScale : 1;
+    const result = this.cameraAI.checkCrosshairHit(cx, cy, zoomScale, w.hitTolerance);
 
     if (result.hit) {
-      const damage = result.isHeadshot ? randInt(60, 80) : randInt(25, 35);
+      const damage = result.isHeadshot
+        ? randInt(w.headDamage[0], w.headDamage[1])
+        : randInt(w.bodyDamage[0], w.bodyDamage[1]);
+
       const outcome = await this.roomManager.sendHitEvent({
         detectedShirtColor: result.shirtColor,
         damage,
@@ -291,14 +485,31 @@ export class CombatHud {
       });
 
       if (outcome?.protected) {
+        audioManager.playShieldBlock(0);
         this.spawnFloatingText('MIỄN ST (BẤT TỬ)', cx, cy - 18, false, '#38bdf8');
       } else {
-        if (result.isHeadshot) audioManager.playHeadshot();
-        else audioManager.playHit();
+        const shownDmg = outcome?.finalDamage ?? damage;
+        if (outcome?.shielded) {
+          audioManager.playShieldBlock(0.1);
+        } else if (result.isHeadshot) {
+          audioManager.playHeadshot(0);
+        } else {
+          audioManager.playHit(0);
+        }
 
         this._showHitmarker(result.isHeadshot);
-        const label = result.isHeadshot ? `-${damage} CRIT!` : `-${damage}`;
-        this.spawnFloatingText(label, cx, cy - 18, result.isHeadshot);
+        const label = outcome?.shielded
+          ? `-${shownDmg} 🛡`
+          : result.isHeadshot
+            ? `-${shownDmg} CRIT!`
+            : `-${shownDmg}`;
+        this.spawnFloatingText(
+          label,
+          cx,
+          cy - 18,
+          result.isHeadshot && !outcome?.shielded,
+          outcome?.shielded ? '#38bdf8' : null
+        );
         safeVibrate(result.isHeadshot ? 45 : 22);
       }
     } else if (this.cameraAI.noCameraMode) {
@@ -311,24 +522,60 @@ export class CombatHud {
   }
 
   /**
-   * Feedback when this player receives a transaction-confirmed hit event.
-   * Actual HP/alive/death numbers are already written atomically by RoomManager.
+   * Computes a consistent stereo pan (-0.85..+0.85) from attackerId so each opponent
+   * sounds spatially distinct in headphones/speakers.
    */
+  _panFromAttacker(attackerId) {
+    if (!attackerId) return 0;
+    let hash = 0;
+    for (let i = 0; i < attackerId.length; i++) {
+      hash = (hash * 31 + attackerId.charCodeAt(i)) % 1000;
+    }
+    return ((hash / 1000) * 2 - 1) * 0.85;
+  }
+
   handleIncomingHit(event) {
     if (!this.enabled) return;
-    audioManager.playDamage();
+    const pan = this._panFromAttacker(event.attackerId);
+    if (event.isGrenade) {
+      audioManager.playGrenadeExplode(pan, 1.3);
+      this._pulseClass(this.el.grenadeFx, 'boom', 460);
+    } else if (event.shielded) {
+      audioManager.playShieldBlock(pan);
+    } else {
+      audioManager.playDamage(pan);
+    }
+
     this._pulseClass(this.el.vignette, 'flash', 260);
-    safeVibrate(100);
+    this._showDamageDirection(pan);
+    safeVibrate(event.isGrenade ? [80, 30, 80] : 100);
 
     if (event.type === 'kill') {
       this.alive = false;
       this.el.stage.classList.add('dead');
+      this.el.sniperScope?.classList.add('hidden');
       this.cameraAI.setInferencePaused(true);
       this._syncFireButtonState();
-      this.addKillFeed(`${event.attackerName} hạ bạn${event.isHeadshot ? ' (HEADSHOT)' : ''}`);
+      this.addKillFeed(
+        `${event.attackerName} hạ bạn${event.isGrenade ? ' (EMP)' : event.isHeadshot ? ' (HEADSHOT)' : ''}`
+      );
       this._startRespawn(event.attackerName);
     }
     this.onStatsUpdate();
+  }
+
+  _showDamageDirection(pan) {
+    if (!this.el.damageDirection) return;
+    // Rotate red hit indicator arc toward left/right based on stereo pan
+    const deg = pan * 75;
+    this.el.damageDirection.style.setProperty('--dir-angle', `${deg}deg`);
+    this.el.damageDirection.classList.remove('show');
+    void this.el.damageDirection.offsetWidth;
+    this.el.damageDirection.classList.add('show');
+    clearTimeout(this.dirTimeout);
+    this.dirTimeout = setTimeout(() => {
+      this.el.damageDirection?.classList.remove('show');
+    }, 360);
   }
 
   _startRespawn(killerName) {
@@ -345,8 +592,9 @@ export class CombatHud {
         this.respawnInterval = null;
         this.el.respawnOverlay.classList.add('hidden');
         this.el.stage.classList.remove('dead');
-        this.ammo = MAX_AMMO;
+        this.ammo = this.currentWeapon.maxAmmo;
         this.alive = true;
+        this.shieldUntil = 0;
         const res = await this.roomManager.respawnPlayer(SPAWN_PROTECT_MS);
         if (res) {
           this.hp = res.hp;
@@ -397,6 +645,7 @@ export class CombatHud {
   }
 
   _pulseClass(element, className, removeAfterMs = 0) {
+    if (!element) return;
     element.classList.remove(className);
     void element.offsetWidth;
     element.classList.add(className);

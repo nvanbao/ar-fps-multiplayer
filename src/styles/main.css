@@ -1510,3 +1510,244 @@ select:focus {
   0% { transform: rotate(0deg); }
   100% { transform: rotate(360deg); }
 }
+
+/* ===================================
+   MULTI-WEAPON, SHIELD, GRENADE, SCOPE & 3D DIRECTIONAL FX
+   =================================== */
+.weapon-picker {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.weapon-chip {
+  background: rgba(6, 10, 20, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.24);
+  border-radius: 9px;
+  padding: 7px 6px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+  color: #cbd5e1;
+  cursor: pointer;
+  transition: all 0.14s ease;
+}
+
+.weapon-chip small {
+  font-size: 9px;
+  color: var(--text-muted);
+}
+
+.weapon-chip.active {
+  border-color: var(--accent-cyan);
+  background: linear-gradient(135deg, rgba(0, 240, 255, 0.2), rgba(2, 132, 199, 0.14));
+  box-shadow: 0 0 14px rgba(0, 240, 255, 0.22);
+  color: #fff;
+}
+
+.wp-tag {
+  font-size: 11px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+}
+
+.wp-carbine { color: #00f0ff; }
+.wp-shotgun { color: #f97316; }
+.wp-sniper { color: #c084fc; }
+
+/* Weapon variants inside #weapon-rig */
+.weapon-variant {
+  display: none;
+}
+
+.weapon-variant.active {
+  display: block;
+}
+
+.weapon-rig.swapping {
+  animation: weaponSwap 0.22s ease-out;
+}
+
+/* Weapon Switcher Pill above Ammo Rail */
+.weapon-switch-btn {
+  padding: 5px 8px;
+  border-radius: 8px;
+  border: 1.5px solid var(--accent-cyan);
+  background: rgba(6, 12, 24, 0.78);
+  color: #fff;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1.05;
+  cursor: pointer;
+  backdrop-filter: blur(8px);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+.weapon-switch-btn span {
+  font-size: 10px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+}
+
+.weapon-switch-btn small {
+  font-size: 8px;
+  color: var(--text-muted);
+  font-weight: 700;
+}
+
+/* Compact 4-button Tactical Bottom-Left Cluster */
+.hud-bottom-left {
+  gap: 8px;
+}
+
+.skill-btn {
+  width: 54px;
+  height: 54px;
+}
+
+.aim-btn {
+  width: 62px;
+  height: 62px;
+}
+
+.skill-shield {
+  border-color: rgba(56, 189, 248, 0.85);
+}
+
+.skill-svg-shield {
+  color: #38bdf8;
+  filter: drop-shadow(0 0 6px rgba(56, 189, 248, 0.6));
+}
+
+.skill-grenade {
+  border-color: rgba(249, 115, 22, 0.88);
+}
+
+.skill-svg-grenade {
+  color: #fb923c;
+  filter: drop-shadow(0 0 6px rgba(249, 115, 22, 0.6));
+}
+
+/* Sniper Scope Overlay */
+.sniper-scope {
+  position: absolute;
+  inset: 0;
+  z-index: 16;
+  pointer-events: none;
+  display: grid;
+  place-items: center;
+  background: radial-gradient(circle at center, transparent 28%, rgba(2, 6, 18, 0.88) 44%, rgba(2, 6, 18, 0.98) 100%);
+}
+
+.scope-ring {
+  position: relative;
+  width: min(74vh, 74vw);
+  height: min(74vh, 74vw);
+  border-radius: 50%;
+  border: 2px solid rgba(192, 132, 252, 0.72);
+  box-shadow: 0 0 28px rgba(168, 85, 247, 0.35), inset 0 0 28px rgba(168, 85, 247, 0.16);
+}
+
+.scope-line {
+  position: absolute;
+  background: rgba(232, 121, 249, 0.72);
+}
+
+.scope-h {
+  top: 50%;
+  left: 0;
+  right: 0;
+  height: 1px;
+  transform: translateY(-50%);
+}
+
+.scope-v {
+  left: 50%;
+  top: 0;
+  bottom: 0;
+  width: 1px;
+  transform: translateX(-50%);
+}
+
+.scope-dot {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%);
+  background: #ff2a55;
+  box-shadow: 0 0 10px #ff2a55;
+}
+
+.scope-label {
+  position: absolute;
+  bottom: 12%;
+  left: 50%;
+  transform: translateX(-50%);
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.2em;
+  color: #e879f9;
+}
+
+/* Directional Damage Arc Indicator */
+.damage-direction {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: min(68vh, 68vw);
+  height: min(68vh, 68vw);
+  transform: translate(-50%, -50%) rotate(var(--dir-angle, 0deg));
+  border-radius: 50%;
+  border-top: 6px solid rgba(255, 42, 85, 0.92);
+  border-left: 6px solid transparent;
+  border-right: 6px solid transparent;
+  border-bottom: 6px solid transparent;
+  opacity: 0;
+  pointer-events: none;
+  z-index: 14;
+  filter: drop-shadow(0 0 12px rgba(255, 42, 85, 0.9));
+}
+
+.damage-direction.show {
+  animation: dirFlash 0.36s ease-out;
+}
+
+/* EMP Grenade Shockwave FX */
+.grenade-fx {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  transform: translate(-50%, -50%) scale(0);
+  border: 6px solid #fb923c;
+  box-shadow: 0 0 40px #f97316, inset 0 0 36px rgba(251, 146, 60, 0.65);
+  opacity: 0;
+  pointer-events: none;
+  z-index: 17;
+}
+
+.grenade-fx.boom {
+  animation: empShockwave 0.46s ease-out;
+}
+
+@keyframes weaponSwap {
+  0% { transform: translate(12px, 38%) rotate(12deg); opacity: 0.4; }
+  100% { transform: translate(0, 0) rotate(0deg); opacity: 0.96; }
+}
+
+@keyframes dirFlash {
+  0% { opacity: 1; transform: translate(-50%, -50%) rotate(var(--dir-angle, 0deg)) scale(0.95); }
+  100% { opacity: 0; transform: translate(-50%, -50%) rotate(var(--dir-angle, 0deg)) scale(1.06); }
+}
+
+@keyframes empShockwave {
+  0% { opacity: 0.95; transform: translate(-50%, -50%) scale(0.6); }
+  100% { opacity: 0; transform: translate(-50%, -50%) scale(44); }
+}

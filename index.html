@@ -100,6 +100,23 @@
               <button type="button" class="shirt-chip" data-shirt="black" title="Áo Đen"><span class="swatch sw-black"></span>Đen</button>
             </div>
           </div>
+          <div class="field-group">
+            <label><span class="label-accent">//</span> VŨ KHÍ KHỞI ĐẦU</label>
+            <div class="weapon-picker" role="radiogroup" aria-label="Chọn vũ khí">
+              <button type="button" class="weapon-chip active" data-weapon="carbine">
+                <span class="wp-tag wp-carbine">PULSE</span>
+                <small>21 đạn · Nhanh</small>
+              </button>
+              <button type="button" class="weapon-chip" data-weapon="shotgun">
+                <span class="wp-tag wp-shotgun">NOVA</span>
+                <small>6 đạn · Tầm gần</small>
+              </button>
+              <button type="button" class="weapon-chip" data-weapon="sniper">
+                <span class="wp-tag wp-sniper">RAIL</span>
+                <small>5 đạn · Scope 2× </small>
+              </button>
+            </div>
+          </div>
           <p id="entry-error" class="form-error hidden"></p>
         </div>
 
@@ -249,8 +266,18 @@
       <div class="visor-horizon-right"></div>
     </div>
 
-    <!-- Red damage vignette & spawn protection glow -->
+    <!-- Red damage vignette, directional hit arc, grenade shockwave & sniper scope -->
     <div id="damage-vignette" class="damage-vignette"></div>
+    <div id="damage-direction" class="damage-direction" aria-hidden="true"></div>
+    <div id="grenade-fx" class="grenade-fx" aria-hidden="true"></div>
+    <div id="sniper-scope" class="sniper-scope hidden" aria-hidden="true">
+      <div class="scope-ring">
+        <span class="scope-line scope-h"></span>
+        <span class="scope-line scope-v"></span>
+        <span class="scope-dot"></span>
+        <span class="scope-label">RAIL-2.15×</span>
+      </div>
+    </div>
     <div id="shield-vignette" class="shield-vignette"></div>
     <div id="hit-flash" class="hit-flash"></div>
 
@@ -320,17 +347,33 @@
       </div>
       <div id="floating-damage-layer" class="floating-damage-layer"></div>
 
-      <!-- Bottom Left: Heal Skill & AIM -->
+      <!-- Bottom Left: Heal, Shield, Grenade & ADS -->
       <div class="hud-bottom-left">
         <button id="btn-heal" class="skill-btn" type="button" aria-label="Hồi máu">
-          <svg viewBox="0 0 24 24" fill="currentColor" width="22" height="22" class="skill-svg">
+          <svg viewBox="0 0 24 24" fill="currentColor" width="20" height="20" class="skill-svg">
             <path d="M10 3h4v7h7v4h-7v7h-4v-7H3v-4h7V3z" />
           </svg>
           <span class="skill-text">HEAL</span>
           <span id="heal-cooldown" class="cooldown-badge hidden">15</span>
         </button>
+        <button id="btn-shield" class="skill-btn skill-shield" type="button" aria-label="Khiên năng lượng">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" width="20" height="20" class="skill-svg-shield">
+            <path d="M12 2l8 3.6v6.2c0 5-3.4 9.5-8 10.7-4.6-1.2-8-5.7-8-10.7V5.6L12 2z" />
+          </svg>
+          <span class="skill-text">SHIELD</span>
+          <span id="shield-cooldown" class="cooldown-badge hidden">20</span>
+        </button>
+        <button id="btn-grenade" class="skill-btn skill-grenade" type="button" aria-label="Ném lựu đạn EMP">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" width="20" height="20" class="skill-svg-grenade">
+            <circle cx="12" cy="14" r="6" />
+            <path d="M10 8V5h4v3M14 5l3-2" stroke-linecap="round" />
+            <circle cx="12" cy="14" r="2" fill="currentColor" />
+          </svg>
+          <span class="skill-text">EMP</span>
+          <span id="grenade-cooldown" class="cooldown-badge hidden">18</span>
+        </button>
         <button id="btn-aim" class="aim-btn" type="button" aria-label="Ngắm Zoom">
-          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="22" height="22">
+          <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" width="20" height="20">
             <circle cx="12" cy="12" r="7" />
             <path d="M12 2v4M12 18v4M2 12h4M18 12h4" stroke-linecap="round" />
             <circle cx="12" cy="12" r="1.5" fill="currentColor" />
@@ -357,8 +400,8 @@
           </svg>
         </div>
 
-        <!-- Low-profile foreshortened gunmetal carbine aimed cleanly up-left toward (68, 22) -->
-        <svg class="weapon-svg" viewBox="0 0 340 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+        <!-- 1. Pulse Carbine -->
+        <svg id="weapon-svg-carbine" class="weapon-svg weapon-variant active" viewBox="0 0 340 240" fill="none" xmlns="http://www.w3.org/2000/svg">
           <defs>
             <linearGradient id="gunTop" x1="0.12" y1="0.06" x2="0.88" y2="0.96">
               <stop offset="0%" stop-color="#64748b" />
@@ -474,10 +517,82 @@
           <!-- Crisp outer brushed metallic edge catchlight -->
           <path d="M64 29 L160 88 M242 106 L322 162" stroke="#cbd5e1" stroke-width="0.9" opacity="0.45" />
         </svg>
+
+        <!-- 2. Nova Shotgun (wide heavy twin-bore tactical pump) -->
+        <svg id="weapon-svg-shotgun" class="weapon-svg weapon-variant" viewBox="0 0 340 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="sgBody" x1="0.1" y1="0.05" x2="0.9" y2="0.95">
+              <stop offset="0%" stop-color="#57534e" />
+              <stop offset="40%" stop-color="#292524" />
+              <stop offset="100%" stop-color="#0c0a09" />
+            </linearGradient>
+            <linearGradient id="sgHeat" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#fed7aa" />
+              <stop offset="45%" stop-color="#f97316" />
+              <stop offset="100%" stop-color="#9a3412" />
+            </linearGradient>
+          </defs>
+          <!-- Stock / Grip -->
+          <path d="M180 156 L262 140 L328 240 L204 240 L166 178 Z" fill="#1c1917" />
+          <path d="M210 198 L252 188 M222 214 L265 204 M234 228 L278 218" stroke="#f97316" stroke-width="1.8" opacity="0.55" />
+          <!-- Wide twin-bore muzzle -->
+          <polygon points="48,14 90,10 104,28 92,48 54,46 40,28" fill="#1c1917" stroke="#78716c" stroke-width="1.5" />
+          <ellipse cx="64" cy="28" rx="8.5" ry="7.2" fill="#09090b" stroke="#f97316" stroke-width="1.2" />
+          <ellipse cx="82" cy="26" rx="8" ry="6.8" fill="#09090b" stroke="#f97316" stroke-width="1.2" />
+          <!-- Chunky vented receiver -->
+          <polygon points="56,42 94,16 306,136 334,174 282,202 180,148" fill="url(#sgBody)" stroke="#78716c" stroke-width="1.2" />
+          <polygon points="82,42 104,34 268,136 244,148" fill="#1c1917" opacity="0.88" />
+          <!-- Glowing thermal barrel strip -->
+          <line x1="94" y1="54" x2="210" y2="128" stroke="url(#sgHeat)" stroke-width="4" stroke-linecap="round" />
+          <path d="M114 58 L126 66 M136 72 L148 80 M158 86 L170 94 M180 100 L192 108" stroke="#0c0a09" stroke-width="5" />
+          <!-- Ribbed pump handguard -->
+          <polygon points="104,64 140,48 218,108 178,128" fill="#292524" stroke="#a8a29e" stroke-width="1" />
+          <path d="M126 62 L152 50 M142 74 L168 62 M158 86 L184 74" stroke="#0c0a09" stroke-width="3" />
+          <!-- Rear orange shell counter -->
+          <polygon points="242,162 296,142 326,174 272,196" fill="#09090b" stroke="#f97316" stroke-width="1.4" />
+          <circle cx="268" cy="172" r="3" fill="#fb923c" />
+          <circle cx="281" cy="167" r="3" fill="#fb923c" />
+          <circle cx="294" cy="162" r="3" fill="#fb923c" opacity="0.35" />
+        </svg>
+
+        <!-- 3. Rail Sniper (long slender magnetic accelerator + tubular scope) -->
+        <svg id="weapon-svg-sniper" class="weapon-svg weapon-variant" viewBox="0 0 340 240" fill="none" xmlns="http://www.w3.org/2000/svg">
+          <defs>
+            <linearGradient id="snBody" x1="0.1" y1="0.05" x2="0.9" y2="0.95">
+              <stop offset="0%" stop-color="#4c1d95" />
+              <stop offset="35%" stop-color="#1e1b4b" />
+              <stop offset="100%" stop-color="#09090f" />
+            </linearGradient>
+            <linearGradient id="snCore" x1="0" y1="0" x2="1" y2="1">
+              <stop offset="0%" stop-color="#f5d0fe" />
+              <stop offset="50%" stop-color="#a855f7" />
+              <stop offset="100%" stop-color="#6d28d9" />
+            </linearGradient>
+          </defs>
+          <!-- Slender split rail barrel pointing precisely at (62, 16) -->
+          <polygon points="48,14 60,10 218,116 206,124" fill="#1e293b" stroke="#94a3b8" stroke-width="1" />
+          <polygon points="68,8 80,6 244,108 232,114" fill="#334155" stroke="#cbd5e1" stroke-width="1" />
+          <!-- Magnetic violet plasma beam channel between split rails -->
+          <line x1="64" y1="12" x2="220" y2="114" stroke="url(#snCore)" stroke-width="4" stroke-linecap="round" />
+          <!-- Main receiver & grip -->
+          <path d="M198 148 L268 134 L334 240 L216 240 L182 174 Z" fill="#0f172a" />
+          <polygon points="150,94 214,76 322,150 334,186 266,204 172,138" fill="url(#snBody)" stroke="#a855f7" stroke-width="1.2" />
+          <!-- Long cylindrical precision scope -->
+          <polygon points="168,72 222,52 288,100 234,126" fill="#0f172a" stroke="#cbd5e1" stroke-width="1.3" />
+          <ellipse cx="258" cy="112" rx="22" ry="18" transform="rotate(-22 258 112)" fill="#020617" stroke="#a855f7" stroke-width="2" />
+          <ellipse cx="258" cy="112" rx="14" ry="11" transform="rotate(-22 258 112)" fill="#581c87" opacity="0.45" stroke="#e879f9" stroke-width="1" />
+          <circle cx="258" cy="112" r="2.2" fill="#f0abfc" />
+          <!-- Charge indicator -->
+          <line x1="256" y1="168" x2="298" y2="152" stroke="#e879f9" stroke-width="2.6" stroke-linecap="round" />
+        </svg>
       </div>
 
-      <!-- Right Edge: Ammo Counter & Reload -->
+      <!-- Right Edge: Weapon Switcher + Ammo Counter & Reload -->
       <div class="hud-ammo-rail">
+        <button id="btn-switch-weapon" class="weapon-switch-btn" type="button" aria-label="Đổi vũ khí">
+          <span id="hud-weapon-name">PULSE</span>
+          <small>↻ ĐỔI</small>
+        </button>
         <div class="ammo-text">
           <span id="hud-ammo-cur">21</span><small>/<span id="hud-ammo-max">21</span></small>
         </div>

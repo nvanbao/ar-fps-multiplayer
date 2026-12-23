@@ -246,6 +246,7 @@ export class RoomManager {
       nickname: String(hostInfo.nickname || 'Player').slice(0, 20),
       team: hostInfo.team || 'ffa',
       shirtColor: hostInfo.shirtColor || 'red',
+      weapon: hostInfo.weapon || 'carbine',
       hp: cleanSettings.maxHp,
       maxHp: cleanSettings.maxHp,
       kills: 0,
@@ -256,7 +257,8 @@ export class RoomManager {
       isHost: true,
       joinedAt: now,
       lastSeen: now,
-      spawnProtectedUntil: 0
+      spawnProtectedUntil: 0,
+      shieldUntil: 0
     };
 
     const room = {
@@ -317,6 +319,7 @@ export class RoomManager {
       if (playerInfo.nickname) patch.nickname = String(playerInfo.nickname).slice(0, 20);
       if (playerInfo.team) patch.team = playerInfo.team;
       if (playerInfo.shirtColor) patch.shirtColor = playerInfo.shirtColor;
+      if (playerInfo.weapon) patch.weapon = playerInfo.weapon;
 
       if (this.useFirebase) {
         await update(ref(this.db, `rooms/${code}/players/${playerId}`), patch);
@@ -340,6 +343,7 @@ export class RoomManager {
         nickname: String(playerInfo.nickname).slice(0, 20),
         team: playerInfo.team || 'ffa',
         shirtColor: playerInfo.shirtColor || 'blue',
+        weapon: playerInfo.weapon || 'carbine',
         hp: maxHp,
         maxHp,
         kills: 0,
@@ -350,7 +354,8 @@ export class RoomManager {
         isHost: false,
         joinedAt: now,
         lastSeen: now,
-        spawnProtectedUntil: 0
+        spawnProtectedUntil: 0,
+        shieldUntil: 0
       };
 
       if (this.useFirebase) {
@@ -423,6 +428,7 @@ export class RoomManager {
         updates[`rooms/${this.roomCode}/players/${pid}/damageDealt`] = 0;
         updates[`rooms/${this.roomCode}/players/${pid}/alive`] = true;
         updates[`rooms/${this.roomCode}/players/${pid}/spawnProtectedUntil`] = 0;
+        updates[`rooms/${this.roomCode}/players/${pid}/shieldUntil`] = 0;
       });
       await update(ref(this.db), updates);
     } else {
@@ -439,6 +445,7 @@ export class RoomManager {
         room.players[pid].damageDealt = 0;
         room.players[pid].alive = true;
         room.players[pid].spawnProtectedUntil = 0;
+        room.players[pid].shieldUntil = 0;
       });
       this._demoWrite(this.roomCode, room);
     }
@@ -539,6 +546,8 @@ export class RoomManager {
       applied: false,
       killed: false,
       protected: false,
+      shielded: false,
+      finalDamage: safeDamage,
       targetId: resolvedTargetId,
       targetName: this.latestRoom.players?.[resolvedTargetId]?.nickname || 'Đối thủ'
     };
@@ -556,13 +565,18 @@ export class RoomManager {
           return;
         }
 
-        const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - safeDamage);
+        const isShielded = (target.shieldUntil || 0) > now;
+        const finalDamage = isShielded ? Math.max(1, Math.round(safeDamage * 0.4)) : safeDamage;
+        outcome.shielded = isShielded;
+        outcome.finalDamage = finalDamage;
+
+        const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - finalDamage);
         target.hp = nextHp;
         outcome.applied = true;
         outcome.targetName = target.nickname || outcome.targetName;
 
         if (players[this.playerId]) {
-          players[this.playerId].damageDealt = (players[this.playerId].damageDealt || 0) + safeDamage;
+          players[this.playerId].damageDealt = (players[this.playerId].damageDealt || 0) + finalDamage;
         }
 
         if (nextHp <= 0) {
@@ -587,12 +601,17 @@ export class RoomManager {
         outcome.protected = true;
         return outcome;
       }
-      const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - safeDamage);
+      const isShielded = (target.shieldUntil || 0) > now;
+      const finalDamage = isShielded ? Math.max(1, Math.round(safeDamage * 0.4)) : safeDamage;
+      outcome.shielded = isShielded;
+      outcome.finalDamage = finalDamage;
+
+      const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - finalDamage);
       target.hp = nextHp;
       outcome.applied = true;
       outcome.targetName = target.nickname || outcome.targetName;
       if (room.players[this.playerId]) {
-        room.players[this.playerId].damageDealt = (room.players[this.playerId].damageDealt || 0) + safeDamage;
+        room.players[this.playerId].damageDealt = (room.players[this.playerId].damageDealt || 0) + finalDamage;
       }
       if (nextHp <= 0) {
         target.alive = false;
@@ -612,8 +631,9 @@ export class RoomManager {
       attackerName: attackerName || me.nickname,
       targetId: resolvedTargetId,
       targetName: outcome.targetName,
-      damage: safeDamage,
+      damage: outcome.finalDamage,
       isHeadshot: !!isHeadshot,
+      shielded: outcome.shielded,
       createdAt: now
     };
 
@@ -624,6 +644,108 @@ export class RoomManager {
     }
 
     return { ...outcome, event };
+  }
+
+  /**
+   * Activates Energy Shield (60% incoming damage reduction) for durationMs.
+   */
+  async activateShield(durationMs = 5000) {
+    if (!this.roomCode || !this.playerId) return null;
+    const shieldUntil = this.getServerNow() + durationMs;
+    await this.updatePlayerState({ shieldUntil });
+    return shieldUntil;
+  }
+
+  /**
+   * Throws a tactical EMP/Frag grenade hitting up to 2 alive online opponents atomically.
+   */
+  async sendGrenadeEvent({ damage = 52, attackerName } = {}) {
+    if (!this.roomCode || !this.latestRoom) return { hits: [] };
+    const me = this.latestRoom.players?.[this.playerId];
+    if (!me || !me.alive) return { hits: [] };
+
+    const safeDamage = Math.min(100, Math.max(1, Math.round(Number(damage) || 52)));
+    const now = this.getServerNow();
+
+    const opponents = Object.values(this.latestRoom.players || {}).filter((p) => {
+      if (p.id === this.playerId || !p.alive) return false;
+      if (me.team !== 'ffa' && p.team === me.team) return false;
+      return true;
+    });
+    const targets = (opponents.filter((p) => p.online !== false).length > 0
+      ? opponents.filter((p) => p.online !== false)
+      : opponents
+    ).slice(0, 2);
+
+    if (targets.length === 0) return { hits: [] };
+    const targetIds = targets.map((t) => t.id);
+    const hits = [];
+
+    const applyToPlayers = (players) => {
+      if (!players) return;
+      targetIds.forEach((tid) => {
+        const target = players[tid];
+        if (!target || !target.alive) return;
+        if ((target.spawnProtectedUntil || 0) > now) return;
+        const shielded = (target.shieldUntil || 0) > now;
+        const finalDamage = shielded ? Math.max(1, Math.round(safeDamage * 0.4)) : safeDamage;
+        const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - finalDamage);
+        target.hp = nextHp;
+        let killed = false;
+        if (players[this.playerId]) {
+          players[this.playerId].damageDealt = (players[this.playerId].damageDealt || 0) + finalDamage;
+        }
+        if (nextHp <= 0) {
+          target.alive = false;
+          target.deaths = (target.deaths || 0) + 1;
+          killed = true;
+          if (players[this.playerId]) {
+            players[this.playerId].kills = (players[this.playerId].kills || 0) + 1;
+          }
+        }
+        hits.push({
+          targetId: tid,
+          targetName: target.nickname || 'Đối thủ',
+          damage: finalDamage,
+          shielded,
+          killed
+        });
+      });
+      return players;
+    };
+
+    if (this.useFirebase) {
+      await runTransaction(ref(this.db, `rooms/${this.roomCode}/players`), applyToPlayers);
+    } else {
+      const room = this._demoRead(this.roomCode);
+      if (room && room.players) {
+        applyToPlayers(room.players);
+        this._demoWrite(this.roomCode, room);
+      }
+    }
+
+    for (const h of hits) {
+      const ev = {
+        id: genId('ev'),
+        type: h.killed ? 'kill' : 'grenade',
+        attackerId: this.playerId,
+        attackerName: attackerName || me.nickname,
+        targetId: h.targetId,
+        targetName: h.targetName,
+        damage: h.damage,
+        isHeadshot: false,
+        shielded: h.shielded,
+        isGrenade: true,
+        createdAt: now
+      };
+      if (this.useFirebase) {
+        await push(ref(this.db, `rooms/${this.roomCode}/events`), ev).catch(() => {});
+      } else {
+        this._demoEmitEvent(this.roomCode, ev);
+      }
+    }
+
+    return { hits };
   }
 
   /**
@@ -657,7 +779,8 @@ export class RoomManager {
     await this.updatePlayerState({
       hp: maxHp,
       alive: true,
-      spawnProtectedUntil: protectUntil
+      spawnProtectedUntil: protectUntil,
+      shieldUntil: 0
     });
     return { hp: maxHp, spawnProtectedUntil: protectUntil };
   }
@@ -675,6 +798,7 @@ export class RoomManager {
         updates[`rooms/${this.roomCode}/players/${pid}/hp`] = maxHp;
         updates[`rooms/${this.roomCode}/players/${pid}/alive`] = true;
         updates[`rooms/${this.roomCode}/players/${pid}/spawnProtectedUntil`] = 0;
+        updates[`rooms/${this.roomCode}/players/${pid}/shieldUntil`] = 0;
       });
       await update(ref(this.db), updates);
     } else {
@@ -687,6 +811,7 @@ export class RoomManager {
         room.players[pid].hp = maxHp;
         room.players[pid].alive = true;
         room.players[pid].spawnProtectedUntil = 0;
+        room.players[pid].shieldUntil = 0;
       });
       this._demoWrite(this.roomCode, room);
     }
