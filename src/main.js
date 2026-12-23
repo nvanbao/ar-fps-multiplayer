@@ -72,6 +72,8 @@ const el = {
   btnPause: document.getElementById('btn-pause'),
   btnResume: document.getElementById('btn-resume'),
   btnToggleBoxes: document.getElementById('btn-toggle-boxes'),
+  btnToggleWeapon: document.getElementById('btn-toggle-weapon'),
+  weaponRig: document.getElementById('weapon-rig'),
   btnExitMatch: document.getElementById('btn-exit-match'),
   pauseModal: document.getElementById('pause-modal'),
   btnFire: document.getElementById('btn-fire'),
@@ -103,6 +105,7 @@ let toastTimeout = null;
 let cameraReady = false;
 let currentStatus = 'lobby';
 let boxesVisible = true;
+let showWeapon = true;
 let wakeLockSentinel = null;
 let aiPreloadStarted = false;
 
@@ -620,6 +623,13 @@ function bindEvents() {
     cameraAI.setShowBoxes(boxesVisible);
     el.btnToggleBoxes.textContent = `Debug Hitbox: ${boxesVisible ? 'BẬT' : 'TẮT'}`;
   });
+  if (el.btnToggleWeapon && el.weaponRig) {
+    el.btnToggleWeapon.addEventListener('click', () => {
+      showWeapon = !showWeapon;
+      el.weaponRig.classList.toggle('hidden-weapon', !showWeapon);
+      el.btnToggleWeapon.textContent = `Hiển thị súng: ${showWeapon ? 'BẬT' : 'TẮT'}`;
+    });
+  }
   el.btnExitMatch.addEventListener('click', async () => {
     stopMatchTimers();
     combatHud.setEnabled(false);
