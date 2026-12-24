@@ -44,6 +44,38 @@ function classifyHsvPixel({ h, s, v }) {
 }
 
 /**
+ * Maps an HSV pixel into one of 12 fingerprint bins:
+ * 0..7 = 8 hue buckets (handles multi-color/patterned shirts cleanly),
+ * 8 = black, 9 = dark gray, 10 = light gray, 11 = white.
+ */
+function hsvToBin12({ h, s, v }) {
+  if (v <= 0.2) return 8;
+  if (s <= 0.18) {
+    if (v <= 0.42) return 9;
+    if (v <= 0.72) return 10;
+    return 11;
+  }
+  return Math.floor(((h + 22.5) % 360) / 45) & 7;
+}
+
+function normalizeVector(vec) {
+  let sumSq = 0;
+  for (let i = 0; i < vec.length; i++) sumSq += vec[i] * vec[i];
+  const norm = Math.sqrt(sumSq);
+  if (norm <= 1e-6) return vec;
+  const out = new Float32Array(vec.length);
+  for (let i = 0; i < vec.length; i++) out[i] = vec[i] / norm;
+  return out;
+}
+
+export function cosineSimilarity(a, b) {
+  if (!a || !b || a.length !== b.length) return 0;
+  let dot = 0;
+  for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
+  return dot;
+}
+
+/**
  * Manages rear camera stream, lazy-loaded COCO-SSD person detection,
  * HSV chest shirt-color matching, mobile throttling, and Practice Mock Camera.
  */
@@ -73,6 +105,8 @@ export class CameraAI {
     this.showBoxes = true;
     this.detections = []; // Mapped to pre-zoom canvas px
     this.lastDetectAt = 0;
+    this.lastDrawAt = 0;
+    this.overlayCleared = false;
     this.detectIntervalMs = this.lowEndMode ? 220 : 120;
     this.lastInferenceMs = 0;
     this.rafId = null;
@@ -209,7 +243,20 @@ export class CameraAI {
             this._runInferenceStep();
           }
         }
-        this._drawOverlay();
+        // Skip redraw completely when boxes are hidden; cap redraw rate on weak phones
+        if (!this.showBoxes) {
+          if (!this.overlayCleared) {
+            this.clearOverlay();
+            this.overlayCleared = true;
+          }
+        } else {
+          this.overlayCleared = false;
+          const minDrawGap = this.lowEndMode ? 50 : 0;
+          if (ts - this.lastDrawAt >= minDrawGap) {
+            this.lastDrawAt = ts;
+            this._drawOverlay();
+          }
+        }
       }
 
       this.rafId = requestAnimationFrame(tick);
@@ -269,10 +316,11 @@ export class CameraAI {
               w: match.w + (viewportBox.w - match.w) * alpha,
               h: match.h + (viewportBox.h - match.h) * alpha,
               score: viewportBox.score,
-              shirtColor: shirtColor || match.shirtColor
+              shirtColor: shirtColor || match.shirtColor,
+              rawBbox: rawVideoBox
             };
           }
-          return { ...viewportBox, shirtColor };
+          return { ...viewportBox, shirtColor, rawBbox: rawVideoBox };
         });
     } catch {
       // Preserve last stable detection frame on transient GPU/WebGL hiccup
@@ -341,7 +389,9 @@ export class CameraAI {
         w: boxW,
         h: boxH,
         score: 0.99,
-        shirtColor: bot.shirtColor
+        shirtColor: bot.shirtColor,
+        mockBotId: bot.id,
+        rawBbox: null
       };
     });
   }
@@ -523,10 +573,101 @@ export class CameraAI {
   }
 
   /**
+   * Extracts a compact 24-float 2-zone HSV outfit fingerprint (upper chest + lower torso).
+   * Handles multi-colored, striped, or patterned shirts without any QR stickers!
+   */
+  extractOutfitSignature(detection) {
+    if (!detection) return null;
+    if (this.noCameraMode && detection.mockBotId) {
+      const vec = new Float32Array(24);
+      const bin = detection.shirtColor === 'blue' ? 5 : detection.shirtColor === 'green' ? 3 : 0;
+      vec[bin] = 0.7;
+      vec[12 + 8] = 0.7; // dark pants
+      return normalizeVector(vec);
+    }
+    const rawBbox = detection.rawBbox;
+    if (!rawBbox || !this.video || this.video.readyState < 2) return null;
+
+    const [vx, vy, vw, vh] = rawBbox;
+    const natW = this.video.videoWidth || 1;
+    const natH = this.video.videoHeight || 1;
+
+    const sx = Math.max(0, Math.min(natW - 1, vx + vw * 0.26));
+    const sy = Math.max(0, Math.min(natH - 1, vy + vh * 0.26));
+    const sw = Math.max(1, Math.min(natW - sx, vw * 0.48));
+    const sh = Math.max(1, Math.min(natH - sy, vh * 0.54));
+
+    try {
+      this.sampleCtx.drawImage(this.video, sx, sy, sw, sh, 0, 0, 16, 16);
+      const { data } = this.sampleCtx.getImageData(0, 0, 16, 16);
+      const hist = new Float32Array(24);
+
+      for (let y = 0; y < 16; y++) {
+        const zoneOffset = y < 8 ? 0 : 12;
+        for (let x = 0; x < 16; x++) {
+          const idx = (y * 16 + x) * 4;
+          const bin = hsvToBin12(rgbToHsv(data[idx], data[idx + 1], data[idx + 2]));
+          hist[zoneOffset + bin] += 1;
+        }
+      }
+      return normalizeVector(hist);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Captures the outfit fingerprint of the person currently under the crosshair.
+   */
+  captureSignatureAtCrosshair(crosshairX, crosshairY, zoomScale = 1) {
+    const hit = this.checkCrosshairHit(crosshairX, crosshairY, zoomScale, 0.04, true);
+    if (!hit.hit || !hit.signature) {
+      return { ok: false, signature: null, shirtColor: null };
+    }
+    return { ok: true, signature: hit.signature, shirtColor: hit.shirtColor };
+  }
+
+  /**
+   * Matches an extracted 24-float signature against saved player signatures (Map or Object).
+   * Requires minimum cosine similarity >= 0.74 and margin >= 0.05 to prevent wrong-target hits.
+   */
+  matchOutfitSignature(sig, signaturesMap) {
+    if (!sig || !signaturesMap || signaturesMap.size === 0) {
+      return { matchedId: null, score: 0, margin: 0, ambiguous: false };
+    }
+    const entries = [];
+    signaturesMap.forEach((entry, pid) => {
+      if (entry?.sig) {
+        entries.push({ pid, entry, score: cosineSimilarity(sig, entry.sig) });
+      }
+    });
+    if (entries.length === 0) {
+      return { matchedId: null, score: 0, margin: 0, ambiguous: false };
+    }
+    entries.sort((a, b) => b.score - a.score);
+    const best = entries[0];
+    const second = entries[1]?.score ?? 0;
+    const margin = best.score - second;
+    if (best.score < 0.74) {
+      return { matchedId: null, score: best.score, margin, ambiguous: false };
+    }
+    if (entries.length > 1 && margin < 0.05) {
+      return { matchedId: null, score: best.score, margin, ambiguous: true };
+    }
+    return {
+      matchedId: best.pid,
+      entry: best.entry,
+      score: best.score,
+      margin,
+      ambiguous: false
+    };
+  }
+
+  /**
    * Checks crosshair hit ONLY against the tightened inner Head & Body silhouette zones
    * (never the empty corners of the crude outer COCO-SSD rectangle).
    */
-  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1, toleranceRatio = 0.008) {
+  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1, toleranceRatio = 0.008, includeSignature = false) {
     const cx = this.canvas.width / 2;
     const cy = this.canvas.height / 2;
     const px = cx + (crosshairX - cx) / zoomScale;
@@ -558,12 +699,13 @@ export class CameraAI {
             hit: true,
             isHeadshot: inHead,
             shirtColor: box.shirtColor || null,
-            bbox: box
+            bbox: box,
+            signature: includeSignature ? this.extractOutfitSignature(box) : null
           };
         }
       }
     }
 
-    return bestHit || { hit: false, isHeadshot: false, shirtColor: null, bbox: null };
+    return bestHit || { hit: false, isHeadshot: false, shirtColor: null, bbox: null, signature: null };
   }
 }
