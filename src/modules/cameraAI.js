@@ -198,7 +198,7 @@ export class CameraAI {
   async _runInferenceStep() {
     this.inferenceInFlight = true;
     try {
-      const preds = await this.model.detect(this.video, 6, 0.42);
+      const preds = await this.model.detect(this.video, 6, 0.5);
       if (this._isInferencePaused() || !this.running) return;
       this.detections = preds
         .filter((p) => p.class === 'person')
@@ -391,28 +391,58 @@ export class CameraAI {
     }
   }
 
+  /**
+   * Computes tight inner head & torso hitboxes inside the crude COCO-SSD outer box
+   * so shooting empty ceiling/wall/plant background corners never registers false hits.
+   */
+  _getTightHitZones(box) {
+    const head = {
+      x: box.x + box.w * 0.32,
+      y: box.y + box.h * 0.06,
+      w: box.w * 0.36,
+      h: box.h * 0.18
+    };
+    const body = {
+      x: box.x + box.w * 0.23,
+      y: box.y + box.h * 0.24,
+      w: box.w * 0.54,
+      h: box.h * 0.72
+    };
+    return { head, body };
+  }
+
   _drawBoxesOnly() {
     this.detections.forEach((box) => {
-      const headH = box.h * 0.2;
-      this.ctx.strokeStyle = 'rgba(0, 240, 255, 0.82)';
-      this.ctx.lineWidth = 2;
+      const { head, body } = this._getTightHitZones(box);
+
+      // Subtle dashed outer AI bounding box (raw COCO-SSD reference only)
+      this.ctx.save();
+      this.ctx.setLineDash([5, 5]);
+      this.ctx.strokeStyle = 'rgba(0, 240, 255, 0.38)';
+      this.ctx.lineWidth = 1.2;
       this.ctx.strokeRect(box.x, box.y, box.w, box.h);
+      this.ctx.restore();
 
-      // Headshot zone (top 20%)
-      this.ctx.fillStyle = 'rgba(255, 59, 92, 0.16)';
-      this.ctx.fillRect(box.x, box.y, box.w, headH);
-      this.ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
-      this.ctx.lineWidth = 1.5;
-      this.ctx.strokeRect(box.x, box.y, box.w, headH);
+      // Active Body hitbox (solid cyan-green)
+      this.ctx.strokeStyle = 'rgba(34, 197, 94, 0.9)';
+      this.ctx.lineWidth = 2;
+      this.ctx.strokeRect(body.x, body.y, body.w, body.h);
 
-      // Label with detected shirt color
+      // Active Headshot hitbox (centered upper silhouette only)
+      this.ctx.fillStyle = 'rgba(255, 59, 92, 0.22)';
+      this.ctx.fillRect(head.x, head.y, head.w, head.h);
+      this.ctx.strokeStyle = 'rgba(250, 204, 21, 0.95)';
+      this.ctx.lineWidth = 1.8;
+      this.ctx.strokeRect(head.x, head.y, head.w, head.h);
+
+      // Compact label above active head box
       const pct = Math.round(box.score * 100);
-      const tag = `PERSON ${pct}%${box.shirtColor ? ` · ${box.shirtColor.toUpperCase()}` : ''}`;
-      this.ctx.fillStyle = 'rgba(9, 13, 22, 0.78)';
-      this.ctx.fillRect(box.x, Math.max(0, box.y - 18), Math.max(96, tag.length * 6.5), 16);
-      this.ctx.fillStyle = COLOR_DISPLAY[box.shirtColor] || '#00f0ff';
-      this.ctx.font = 'bold 11px sans-serif';
-      this.ctx.fillText(tag, box.x + 4, Math.max(12, box.y - 6));
+      const tag = `TARGET ${pct}%`;
+      this.ctx.fillStyle = 'rgba(9, 13, 22, 0.8)';
+      this.ctx.fillRect(head.x, Math.max(0, head.y - 18), 78, 16);
+      this.ctx.fillStyle = COLOR_DISPLAY[box.shirtColor] || '#4ade80';
+      this.ctx.font = 'bold 10px sans-serif';
+      this.ctx.fillText(tag, head.x + 4, Math.max(12, head.y - 6));
     });
   }
 
@@ -421,35 +451,40 @@ export class CameraAI {
   }
 
   /**
-   * Checks crosshair hit accounting for CSS AIM zoom AND a forgiving ~2.8% screen-width
-   * aim tolerance for crisp real-world mobile gunplay.
+   * Checks crosshair hit ONLY against the tightened inner Head & Body silhouette zones
+   * (never the empty corners of the crude outer COCO-SSD rectangle).
    */
-  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1, toleranceRatio = 0.028) {
+  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1, toleranceRatio = 0.008) {
     const cx = this.canvas.width / 2;
     const cy = this.canvas.height / 2;
     const px = cx + (crosshairX - cx) / zoomScale;
     const py = cy + (crosshairY - cy) / zoomScale;
-    const tolerance = (this.canvas.width * toleranceRatio) / zoomScale;
+    const tol = (this.canvas.width * toleranceRatio) / zoomScale;
 
     let bestHit = null;
     let bestDist = Infinity;
 
     for (const box of this.detections) {
-      const expandedLeft = box.x - tolerance;
-      const expandedRight = box.x + box.w + tolerance;
-      const expandedTop = box.y - tolerance;
-      const expandedBottom = box.y + box.h + tolerance;
+      const { head, body } = this._getTightHitZones(box);
+      const inHead =
+        px >= head.x - tol &&
+        px <= head.x + head.w + tol &&
+        py >= head.y - tol &&
+        py <= head.y + head.h + tol;
+      const inBody =
+        px >= body.x - tol &&
+        px <= body.x + body.w + tol &&
+        py >= body.y - tol &&
+        py <= body.y + body.h + tol;
 
-      if (px >= expandedLeft && px <= expandedRight && py >= expandedTop && py <= expandedBottom) {
-        const boxCx = box.x + box.w / 2;
-        const boxCy = box.y + box.h / 2;
-        const dist = Math.hypot(px - boxCx, py - boxCy);
+      if (inHead || inBody) {
+        const refBox = inHead ? head : body;
+        const dist = Math.hypot(px - (refBox.x + refBox.w / 2), py - (refBox.y + refBox.h / 2));
         if (dist < bestDist) {
           bestDist = dist;
-          const relY = Math.max(0, Math.min(1, (py - box.y) / Math.max(1, box.h)));
           bestHit = {
             hit: true,
-            isHeadshot: relY <= 0.2,
+            isHeadshot: inHead,
             shirtColor: box.shirtColor || null,
             bbox: box
           };
