@@ -238,6 +238,16 @@
                 <option value="1000">1000</option>
               </select>
             </div>
+            <div class="setting-row">
+              <label for="setting-kill-limit">Điểm thắng (Hạ gục)</label>
+              <select id="setting-kill-limit">
+                <option value="3">3 mạng</option>
+                <option value="5" selected>5 mạng</option>
+                <option value="10">10 mạng</option>
+                <option value="15">15 mạng</option>
+                <option value="0">Chỉ tính giờ</option>
+              </select>
+            </div>
           </div>
 
           <p id="host-wait-note" class="tiny-hint hidden">Đang chờ chủ phòng bắt đầu trận...</p>
@@ -325,6 +335,10 @@
           </button>
         </div>
         <div id="spawn-protect-badge" class="shield-badge hidden">⚡ BẤT TỬ</div>
+        <div id="radar-wrap" class="radar-wrap">
+          <canvas id="radar-canvas" width="96" height="96"></canvas>
+          <span id="geo-status" class="geo-status">GPS: ĐANG TÌM...</span>
+        </div>
       </div>
 
       <!-- Center: Holographic Crosshair & Hitmarker -->
@@ -344,6 +358,7 @@
           <span class="hm-l hm-bl"></span>
           <span class="hm-l hm-br"></span>
         </div>
+        <div id="target-lock-pill" class="target-lock-pill hidden"></div>
       </div>
       <div id="floating-damage-layer" class="floating-damage-layer"></div>
 

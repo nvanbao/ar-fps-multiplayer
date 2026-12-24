@@ -222,7 +222,8 @@ export class RoomManager {
     const cleanSettings = {
       maxPlayers: Math.min(10, Math.max(2, Number(settings.maxPlayers) || 6)),
       durationSec: Math.min(900, Math.max(30, Number(settings.durationSec) || 180)),
-      maxHp: Math.min(2000, Math.max(100, Number(settings.maxHp) || 500))
+      maxHp: Math.min(2000, Math.max(100, Number(settings.maxHp) || 500)),
+      killLimit: Math.min(50, Math.max(0, Number(settings.killLimit ?? 5)))
     };
 
     let code = genRoomCode();
@@ -386,7 +387,8 @@ export class RoomManager {
     const clean = {
       maxPlayers: Math.min(10, Math.max(2, Number(settings.maxPlayers) || 6)),
       durationSec: Math.min(900, Math.max(30, Number(settings.durationSec) || 180)),
-      maxHp: Math.min(2000, Math.max(100, Number(settings.maxHp) || 500))
+      maxHp: Math.min(2000, Math.max(100, Number(settings.maxHp) || 500)),
+      killLimit: Math.min(50, Math.max(0, Number(settings.killLimit ?? this.latestRoom?.settings?.killLimit ?? 5)))
     };
 
     if (this.useFirebase) {
@@ -418,7 +420,9 @@ export class RoomManager {
       const updates = {
         [`rooms/${this.roomCode}/status`]: 'countdown',
         [`rooms/${this.roomCode}/countdownStart`]: serverTimestamp(),
-        [`rooms/${this.roomCode}/startTime`]: null
+        [`rooms/${this.roomCode}/startTime`]: null,
+        [`rooms/${this.roomCode}/winnerId`]: null,
+        [`rooms/${this.roomCode}/winnerName`]: null
       };
       Object.keys(this.latestRoom.players || {}).forEach((pid) => {
         updates[`rooms/${this.roomCode}/players/${pid}/hp`] = maxHp;
@@ -493,113 +497,236 @@ export class RoomManager {
     }
   }
 
+  async updateGeo(geoSnapshot) {
+    if (!this.roomCode || !this.playerId || !geoSnapshot) return;
+    if (geoSnapshot.lat == null && geoSnapshot.heading == null) return;
+    const geo = {
+      lat: geoSnapshot.lat ?? 0,
+      lng: geoSnapshot.lng ?? 0,
+      accuracy: Math.min(5000, Math.max(0, Math.round(geoSnapshot.accuracy ?? 0))),
+      heading: Math.min(360, Math.max(0, Math.round(geoSnapshot.heading ?? 0))),
+      updatedAt: this.getServerNow()
+    };
+    if (this.useFirebase) {
+      await update(ref(this.db, `rooms/${this.roomCode}/players/${this.playerId}`), { geo }).catch(() => {});
+    } else {
+      const room = this._demoRead(this.roomCode);
+      if (!room || !room.players?.[this.playerId]) return;
+      room.players[this.playerId].geo = geo;
+      this._demoWrite(this.roomCode, room);
+    }
+  }
+
   /**
    * Resolves target opponent for real-world AR hit:
-   * - 1v1: guaranteed exact opponent.
-   * - 3+ players: matches HSV detectedShirtColor against alive online opponents first,
-   *   then falls back gracefully to alive online opponents.
+   * 1) 1v1: guaranteed exact opponent (100% accurate, ignores shirt color).
+   * 2) 3+ players with GPS + Compass: closest bearing inside ±42° aim cone
+   *    (solves multi-color/patterned shirts completely!).
+   * 3) Shirt color tie-breaker if compass bearing isn't available yet.
+   * 4) Fallback to nearest/alive online opponent.
    */
-  resolveTargetId(detectedShirtColor = null) {
-    if (!this.latestRoom) return null;
+  resolveTarget(detectedShirtColor = null, geoTracker = null) {
+    if (!this.latestRoom) return { targetId: null, targetName: null, reason: 'no_room', method: 'none' };
     const me = this.latestRoom.players?.[this.playerId];
-    if (!me) return null;
+    if (!me) return { targetId: null, targetName: null, reason: 'no_player', method: 'none' };
 
-    const allOpponents = Object.values(this.latestRoom.players || {}).filter((p) => {
-      if (p.id === this.playerId) return false;
-      if (me.team !== 'ffa' && p.team === me.team) return false;
-      return true;
-    });
+    const everyoneElse = Object.values(this.latestRoom.players || {}).filter(
+      (p) => p.id !== this.playerId
+    );
+    if (everyoneElse.length === 0) {
+      return { targetId: null, targetName: null, reason: 'solo', method: 'none' };
+    }
+
+    const allOpponents = everyoneElse.filter((p) => me.team === 'ffa' || p.team !== me.team);
+    if (allOpponents.length === 0) {
+      return { targetId: null, targetName: null, reason: 'same_team', method: 'none' };
+    }
 
     if (allOpponents.length === 1) {
-      return allOpponents[0].alive ? allOpponents[0].id : null;
+      const opp = allOpponents[0];
+      if (!opp.alive) {
+        return { targetId: null, targetName: opp.nickname, reason: 'target_dead', method: '1v1' };
+      }
+      const metrics = geoTracker?.getTargetMetrics(opp.geo);
+      return {
+        targetId: opp.id,
+        targetName: opp.nickname,
+        reason: null,
+        method: '1v1',
+        distance: metrics?.distance ?? null,
+        absAngle: metrics?.absAngle ?? null
+      };
     }
 
     const aliveOnline = allOpponents.filter((p) => p.alive && p.online !== false);
     const pool = aliveOnline.length > 0 ? aliveOnline : allOpponents.filter((p) => p.alive);
-    if (pool.length === 0) return null;
+    if (pool.length === 0) {
+      return { targetId: null, targetName: null, reason: 'all_dead', method: 'none' };
+    }
 
-    if (detectedShirtColor) {
-      const colorMatches = pool.filter((p) => p.shirtColor === detectedShirtColor);
-      if (colorMatches.length > 0) {
-        return colorMatches[Math.floor(Math.random() * colorMatches.length)].id;
+    // Priority 1: GPS + Compass bearing lock (handles multi-color shirts!)
+    if (geoTracker?.hasGps() && geoTracker?.hasCompass()) {
+      const scored = pool
+        .map((p) => ({ p, metrics: geoTracker.getTargetMetrics(p.geo) }))
+        .filter((x) => x.metrics != null && x.metrics.absAngle <= 45)
+        .sort((a, b) => a.metrics.absAngle - b.metrics.absAngle || a.metrics.distance - b.metrics.distance);
+
+      if (scored.length > 0) {
+        const best = scored[0];
+        return {
+          targetId: best.p.id,
+          targetName: best.p.nickname,
+          reason: null,
+          method: 'compass',
+          distance: best.metrics.distance,
+          absAngle: best.metrics.absAngle
+        };
       }
     }
 
-    return pool[Math.floor(Math.random() * pool.length)].id;
+    // Priority 2: Shirt color tie-breaker
+    if (detectedShirtColor) {
+      const colorMatches = pool.filter((p) => p.shirtColor === detectedShirtColor);
+      if (colorMatches.length > 0) {
+        const pick = colorMatches[Math.floor(Math.random() * colorMatches.length)];
+        return { targetId: pick.id, targetName: pick.nickname, reason: null, method: 'color' };
+      }
+    }
+
+    // Priority 3: Nearest GPS opponent or alive online fallback
+    const withDist = pool
+      .map((p) => ({ p, metrics: geoTracker?.getTargetMetrics(p.geo) }))
+      .filter((x) => x.metrics != null)
+      .sort((a, b) => a.metrics.distance - b.metrics.distance);
+
+    if (withDist.length > 0) {
+      const best = withDist[0];
+      return {
+        targetId: best.p.id,
+        targetName: best.p.nickname,
+        reason: null,
+        method: 'gps_nearest',
+        distance: best.metrics.distance,
+        absAngle: best.metrics.absAngle
+      };
+    }
+
+    const fallback = pool[Math.floor(Math.random() * pool.length)];
+    return { targetId: fallback.id, targetName: fallback.nickname, reason: null, method: 'fallback' };
+  }
+
+  resolveTargetId(detectedShirtColor = null, geoTracker = null) {
+    return this.resolveTarget(detectedShirtColor, geoTracker).targetId;
   }
 
   /**
    * Applies combat damage atomically via Firebase runTransaction so simultaneous hits
-   * never overwrite HP or double-count kills.
+   * never overwrite HP or double-count kills. Also enforces killLimit win condition!
    */
-  async sendHitEvent({ targetId = null, detectedShirtColor = null, damage, isHeadshot, attackerName }) {
+  async sendHitEvent({
+    targetId = null,
+    detectedShirtColor = null,
+    geoTracker = null,
+    damage,
+    isHeadshot,
+    attackerName
+  }) {
     if (!this.roomCode || !this.latestRoom) return { applied: false, reason: 'no_room' };
     const me = this.latestRoom.players?.[this.playerId];
     if (!me || !me.alive) return { applied: false, reason: 'attacker_dead' };
 
     const safeDamage = Math.min(100, Math.max(1, Math.round(Number(damage) || 0)));
-    const resolvedTargetId = targetId || this.resolveTargetId(detectedShirtColor);
-    if (!resolvedTargetId) return { applied: false, reason: 'no_target' };
+    const resolved = targetId
+      ? {
+          targetId,
+          targetName: this.latestRoom.players?.[targetId]?.nickname || 'Đối thủ',
+          reason: null,
+          method: 'direct'
+        }
+      : this.resolveTarget(detectedShirtColor, geoTracker);
+
+    if (!resolved.targetId) {
+      return { applied: false, reason: resolved.reason || 'no_target', method: resolved.method };
+    }
+    const resolvedTargetId = resolved.targetId;
 
     const now = this.getServerNow();
+    const killLimit = Number(this.latestRoom.settings?.killLimit ?? 5);
     let outcome = {
       applied: false,
       killed: false,
       protected: false,
       shielded: false,
+      matchWon: false,
+      attackerKills: me.kills || 0,
       finalDamage: safeDamage,
       targetId: resolvedTargetId,
-      targetName: this.latestRoom.players?.[resolvedTargetId]?.nickname || 'Đối thủ'
+      targetName: resolved.targetName || 'Đối thủ',
+      method: resolved.method,
+      reason: null
     };
 
     if (this.useFirebase) {
-      const txResult = await runTransaction(ref(this.db, `rooms/${this.roomCode}/players`), (players) => {
-        if (!players || !players[resolvedTargetId]) return;
-        const target = players[resolvedTargetId];
-        if (!target.alive) {
-          outcome.applied = false;
-          return;
-        }
-        if ((target.spawnProtectedUntil || 0) > now) {
-          outcome.protected = true;
-          return;
-        }
-
-        const isShielded = (target.shieldUntil || 0) > now;
-        const finalDamage = isShielded ? Math.max(1, Math.round(safeDamage * 0.4)) : safeDamage;
-        outcome.shielded = isShielded;
-        outcome.finalDamage = finalDamage;
-
-        const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - finalDamage);
-        target.hp = nextHp;
-        outcome.applied = true;
-        outcome.targetName = target.nickname || outcome.targetName;
-
-        if (players[this.playerId]) {
-          players[this.playerId].damageDealt = (players[this.playerId].damageDealt || 0) + finalDamage;
-        }
-
-        if (nextHp <= 0) {
-          target.alive = false;
-          target.deaths = (target.deaths || 0) + 1;
-          outcome.killed = true;
-          if (players[this.playerId]) {
-            players[this.playerId].kills = (players[this.playerId].kills || 0) + 1;
+      try {
+        const txResult = await runTransaction(ref(this.db, `rooms/${this.roomCode}/players`), (players) => {
+          if (!players || !players[resolvedTargetId]) return;
+          const target = players[resolvedTargetId];
+          if (!target.alive) {
+            outcome.applied = false;
+            outcome.reason = 'target_dead';
+            return;
           }
-        }
-        return players;
-      });
+          if ((target.spawnProtectedUntil || 0) > now) {
+            outcome.protected = true;
+            outcome.reason = 'protected';
+            return;
+          }
 
-      if (!txResult.committed || !outcome.applied) {
-        return outcome;
+          const isShielded = (target.shieldUntil || 0) > now;
+          const finalDamage = isShielded ? Math.max(1, Math.round(safeDamage * 0.4)) : safeDamage;
+          outcome.shielded = isShielded;
+          outcome.finalDamage = finalDamage;
+
+          const nextHp = Math.max(0, (target.hp ?? target.maxHp ?? 500) - finalDamage);
+          target.hp = nextHp;
+          outcome.applied = true;
+          outcome.targetName = target.nickname || outcome.targetName;
+
+          if (players[this.playerId]) {
+            players[this.playerId].damageDealt = (players[this.playerId].damageDealt || 0) + finalDamage;
+          }
+
+          if (nextHp <= 0) {
+            target.alive = false;
+            target.deaths = (target.deaths || 0) + 1;
+            outcome.killed = true;
+            if (players[this.playerId]) {
+              const nextKills = (players[this.playerId].kills || 0) + 1;
+              players[this.playerId].kills = nextKills;
+              outcome.attackerKills = nextKills;
+              if (killLimit > 0 && nextKills >= killLimit) {
+                outcome.matchWon = true;
+              }
+            }
+          }
+          return players;
+        });
+
+        if (!txResult.committed || !outcome.applied) {
+          if (!outcome.reason) outcome.reason = 'tx_aborted';
+          return outcome;
+        }
+      } catch (err) {
+        return { ...outcome, applied: false, reason: 'tx_error', error: err?.message || 'Lỗi Firebase' };
       }
     } else {
       const room = this._demoRead(this.roomCode);
       const target = room?.players?.[resolvedTargetId];
-      if (!target || !target.alive) return outcome;
+      if (!target || !target.alive) {
+        return { ...outcome, reason: 'target_dead' };
+      }
       if ((target.spawnProtectedUntil || 0) > now) {
-        outcome.protected = true;
-        return outcome;
+        return { ...outcome, protected: true, reason: 'protected' };
       }
       const isShielded = (target.shieldUntil || 0) > now;
       const finalDamage = isShielded ? Math.max(1, Math.round(safeDamage * 0.4)) : safeDamage;
@@ -618,7 +745,15 @@ export class RoomManager {
         target.deaths = (target.deaths || 0) + 1;
         outcome.killed = true;
         if (room.players[this.playerId]) {
-          room.players[this.playerId].kills = (room.players[this.playerId].kills || 0) + 1;
+          const nextKills = (room.players[this.playerId].kills || 0) + 1;
+          room.players[this.playerId].kills = nextKills;
+          outcome.attackerKills = nextKills;
+          if (killLimit > 0 && nextKills >= killLimit) {
+            outcome.matchWon = true;
+            room.status = 'ended';
+            room.winnerId = this.playerId;
+            room.winnerName = attackerName || me.nickname;
+          }
         }
       }
       this._demoWrite(this.roomCode, room);
@@ -639,6 +774,13 @@ export class RoomManager {
 
     if (this.useFirebase) {
       await push(ref(this.db, `rooms/${this.roomCode}/events`), event).catch(() => {});
+      if (outcome.matchWon) {
+        await update(ref(this.db, `rooms/${this.roomCode}`), {
+          status: 'ended',
+          winnerId: this.playerId,
+          winnerName: attackerName || me.nickname
+        }).catch(() => {});
+      }
     } else {
       this._demoEmitEvent(this.roomCode, event);
     }

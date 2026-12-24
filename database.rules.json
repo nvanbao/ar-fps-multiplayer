@@ -22,6 +22,9 @@
           },
           "maxHp": {
             ".validate": "newData.isNumber() && newData.val() >= 100 && newData.val() <= 2000"
+          },
+          "killLimit": {
+            ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 50"
           }
         },
         "players": {
@@ -71,6 +74,23 @@
             },
             "weapon": {
               ".validate": "newData.isString() && (newData.val() === 'carbine' || newData.val() === 'shotgun' || newData.val() === 'sniper')"
+            },
+            "geo": {
+              "lat": {
+                ".validate": "newData.isNumber() && newData.val() >= -90 && newData.val() <= 90"
+              },
+              "lng": {
+                ".validate": "newData.isNumber() && newData.val() >= -180 && newData.val() <= 180"
+              },
+              "accuracy": {
+                ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 5000"
+              },
+              "heading": {
+                ".validate": "newData.isNumber() && newData.val() >= 0 && newData.val() <= 360"
+              },
+              "updatedAt": {
+                ".validate": "newData.isNumber()"
+              }
             }
           }
         },
