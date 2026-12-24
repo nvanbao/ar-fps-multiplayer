@@ -31,9 +31,10 @@ function safeVibrate(pattern) {
  * Spawn Protection, floating damage numbers, hitmarker & kill feed.
  */
 export class CombatHud {
-  constructor({ cameraAI, roomManager, onStatsUpdate }) {
+  constructor({ cameraAI, roomManager, geoTracker, onStatsUpdate }) {
     this.cameraAI = cameraAI;
     this.roomManager = roomManager;
+    this.geoTracker = geoTracker || null;
     this.onStatsUpdate = onStatsUpdate || (() => {});
 
     this.el = {
@@ -53,6 +54,9 @@ export class CombatHud {
       btnSwitchWeapon: document.getElementById('btn-switch-weapon'),
       reloadBanner: document.getElementById('reload-banner'),
       crosshair: document.getElementById('crosshair'),
+      targetLockPill: document.getElementById('target-lock-pill'),
+      radarCanvas: document.getElementById('radar-canvas'),
+      geoStatus: document.getElementById('geo-status'),
       hitmarker: document.getElementById('hitmarker'),
       floatLayer: document.getElementById('floating-damage-layer'),
       weaponRig: document.getElementById('weapon-rig'),
@@ -480,6 +484,7 @@ export class CombatHud {
 
       const outcome = await this.roomManager.sendHitEvent({
         detectedShirtColor: result.shirtColor,
+        geoTracker: this.geoTracker,
         damage,
         isHeadshot: result.isHeadshot
       });
@@ -487,9 +492,21 @@ export class CombatHud {
       if (outcome?.protected) {
         audioManager.playShieldBlock(0);
         this.spawnFloatingText('MIỄN ST (BẤT TỬ)', cx, cy - 18, false, '#38bdf8');
+      } else if (!outcome?.applied) {
+        // NEVER fake hitmarkers or damage when no target actually lost HP!
+        const reasonMap = {
+          solo: 'CHỈ CÓ 1 NGƯỜI',
+          same_team: 'CÙNG ĐỘI (KHÔNG TRỪ HP)',
+          target_dead: 'ĐỐI THỦ ĐÃ HẠ',
+          all_dead: 'CHỜ ĐỐI THỦ HỒI SINH',
+          tx_error: 'LỖI ĐỒNG BỘ FIREBASE',
+          tx_aborted: 'THỬ BẮN LẠI'
+        };
+        const msg = reasonMap[outcome?.reason] || 'KHÔNG CÓ MỤC TIÊU';
+        this.spawnFloatingText(msg, cx, cy - 22, false, '#facc15', true);
       } else {
-        const shownDmg = outcome?.finalDamage ?? damage;
-        if (outcome?.shielded) {
+        const shownDmg = outcome.finalDamage ?? damage;
+        if (outcome.shielded) {
           audioManager.playShieldBlock(0.1);
         } else if (result.isHeadshot) {
           audioManager.playHeadshot(0);
@@ -498,17 +515,18 @@ export class CombatHud {
         }
 
         this._showHitmarker(result.isHeadshot);
-        const label = outcome?.shielded
+        const targetLabel = outcome.targetName ? ` (${outcome.targetName})` : '';
+        const label = outcome.shielded
           ? `-${shownDmg} 🛡`
           : result.isHeadshot
-            ? `-${shownDmg} CRIT!`
-            : `-${shownDmg}`;
+            ? `-${shownDmg} CRIT!${targetLabel}`
+            : `-${shownDmg}${targetLabel}`;
         this.spawnFloatingText(
           label,
           cx,
           cy - 18,
-          result.isHeadshot && !outcome?.shielded,
-          outcome?.shielded ? '#38bdf8' : null
+          result.isHeadshot && !outcome.shielded,
+          outcome.shielded ? '#38bdf8' : null
         );
         safeVibrate(result.isHeadshot ? 45 : 22);
       }
@@ -634,6 +652,107 @@ export class CombatHud {
     if (customColor) node.style.color = customColor;
     this.el.floatLayer.appendChild(node);
     setTimeout(() => node.remove(), 860);
+  }
+
+  renderRadarAndLock() {
+    const room = this.roomManager.latestRoom;
+    const me = room?.players?.[this.roomManager.playerId];
+    const snap = this.geoTracker?.getSnapshot();
+
+    // Update target lock indicator below crosshair
+    if (this.el.targetLockPill && this.enabled) {
+      const target = this.roomManager.resolveTarget(null, this.geoTracker);
+      if (target.targetId && target.targetName) {
+        const distStr = target.distance != null ? ` · ${Math.round(target.distance)}m` : '';
+        const methodStr =
+          target.method === 'compass'
+            ? 'LA BÀN'
+            : target.method === '1v1'
+              ? '1V1'
+              : target.method === 'gps_nearest'
+                ? 'GPS GẦN'
+                : 'AI';
+        this.el.targetLockPill.textContent = `LOCK: ${target.targetName}${distStr} [${methodStr}]`;
+        this.el.targetLockPill.classList.remove('hidden');
+      } else {
+        this.el.targetLockPill.classList.add('hidden');
+      }
+    }
+
+    // Update GPS/Compass status label
+    if (this.el.geoStatus && snap) {
+      if (snap.gpsStatus === 'denied') {
+        this.el.geoStatus.textContent = 'GPS: BỊ CHẶN';
+      } else if (snap.gpsStatus === 'active') {
+        const acc = snap.accuracy != null ? `±${snap.accuracy}m` : '';
+        const hdg = snap.heading != null ? ` ${Math.round(snap.heading)}°` : '';
+        this.el.geoStatus.textContent = `GPS ${acc}${hdg}`;
+      } else {
+        this.el.geoStatus.textContent = 'GPS: ĐANG TÌM...';
+      }
+    }
+
+    // Render live rotating tactical radar
+    const canvas = this.el.radarCanvas;
+    if (!canvas) return;
+    const ctx = canvas.getContext('2d');
+    const size = canvas.width;
+    const half = size / 2;
+    const maxRangeM = 50;
+    const radius = half - 5;
+
+    ctx.clearRect(0, 0, size, size);
+
+    // Background & range rings
+    ctx.fillStyle = 'rgba(4, 10, 22, 0.78)';
+    ctx.beginPath();
+    ctx.arc(half, half, radius, 0, Math.PI * 2);
+    ctx.fill();
+
+    ctx.strokeStyle = 'rgba(0, 240, 255, 0.25)';
+    ctx.lineWidth = 1;
+    [0.33, 0.66, 1].forEach((r) => {
+      ctx.beginPath();
+      ctx.arc(half, half, radius * r, 0, Math.PI * 2);
+      ctx.stroke();
+    });
+
+    // Forward FOV aim cone (±45 deg facing UP)
+    ctx.fillStyle = 'rgba(0, 240, 255, 0.14)';
+    ctx.beginPath();
+    ctx.moveTo(half, half);
+    ctx.arc(half, half, radius, -Math.PI * 0.75, -Math.PI * 0.25);
+    ctx.closePath();
+    ctx.fill();
+
+    // Plot other players
+    if (room?.players && this.geoTracker) {
+      Object.values(room.players).forEach((p) => {
+        if (p.id === this.roomManager.playerId || !p.alive) return;
+        const m = this.geoTracker.getTargetMetrics(p.geo);
+        if (!m) return;
+
+        const normDist = Math.min(1, m.distance / maxRangeM);
+        const angleRad = (m.relAngle - 90) * (Math.PI / 180);
+        const px = half + Math.cos(angleRad) * (normDist * (radius - 6));
+        const py = half + Math.sin(angleRad) * (normDist * (radius - 6));
+
+        const isAlly = me && me.team !== 'ffa' && p.team === me.team;
+        ctx.fillStyle = isAlly ? '#22c55e' : '#ff2a55';
+        ctx.beginPath();
+        ctx.arc(px, py, isAlly ? 3.5 : 4.2, 0, Math.PI * 2);
+        ctx.fill();
+      });
+    }
+
+    // Center player chevron facing UP
+    ctx.fillStyle = '#00f0ff';
+    ctx.beginPath();
+    ctx.moveTo(half, half - 6);
+    ctx.lineTo(half - 4.5, half + 5);
+    ctx.lineTo(half + 4.5, half + 5);
+    ctx.closePath();
+    ctx.fill();
   }
 
   _showHitmarker(isCrit) {

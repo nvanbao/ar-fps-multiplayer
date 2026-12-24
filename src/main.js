@@ -3,6 +3,7 @@ import { audioManager } from './modules/audioManager.js';
 import { RoomManager } from './modules/roomManager.js';
 import { CameraAI } from './modules/cameraAI.js';
 import { CombatHud } from './modules/combatHud.js';
+import { GeoTracker } from './modules/geoTracker.js';
 
 const NICKNAME_KEY = 'ar_fps_nickname';
 const TEAM_KEY = 'ar_fps_team';
@@ -26,6 +27,13 @@ const SHIRT_LABELS = {
 };
 
 const roomManager = new RoomManager();
+const geoTracker = new GeoTracker({
+  onUpdate: (snap) => {
+    if (roomManager.roomCode) {
+      roomManager.updateGeo(snap).catch(() => {});
+    }
+  }
+});
 const cameraAI = new CameraAI(
   document.getElementById('camera-feed'),
   document.getElementById('ar-overlay'),
@@ -38,6 +46,7 @@ const cameraAI = new CameraAI(
 const combatHud = new CombatHud({
   cameraAI,
   roomManager,
+  geoTracker,
   onStatsUpdate: () => renderScoreboard()
 });
 
@@ -67,6 +76,7 @@ const el = {
   settingMaxPlayers: document.getElementById('setting-max-players'),
   settingDuration: document.getElementById('setting-duration'),
   settingMaxHp: document.getElementById('setting-max-hp'),
+  settingKillLimit: document.getElementById('setting-kill-limit'),
   hostWaitNote: document.getElementById('host-wait-note'),
   btnStart: document.getElementById('btn-start-match'),
   btnLeave: document.getElementById('btn-leave-room'),
@@ -107,6 +117,7 @@ let selectedWeapon = localStorage.getItem(WEAPON_KEY) || 'carbine';
 let activeScreen = 'entry';
 let countdownInterval = null;
 let matchTimerInterval = null;
+let radarInterval = null;
 let toastTimeout = null;
 let cameraReady = false;
 let currentStatus = 'lobby';
@@ -240,16 +251,21 @@ function renderLobby(room) {
   el.settingMaxPlayers.value = String(room.settings?.maxPlayers || 6);
   el.settingDuration.value = String(room.settings?.durationSec || 180);
   el.settingMaxHp.value = String(room.settings?.maxHp || 500);
+  if (el.settingKillLimit) {
+    el.settingKillLimit.value = String(room.settings?.killLimit ?? 5);
+  }
 
   el.settingMaxPlayers.disabled = !isHost;
   el.settingDuration.disabled = !isHost;
   el.settingMaxHp.disabled = !isHost;
+  if (el.settingKillLimit) el.settingKillLimit.disabled = !isHost;
   el.btnStart.classList.toggle('hidden', !isHost);
   el.hostWaitNote.classList.toggle('hidden', isHost);
 
   el.playerList.innerHTML = '';
   players.forEach((p) => {
     const li = document.createElement('li');
+    const geoLabel = p.geo?.lat != null ? ` · GPS ±${p.geo.accuracy || 0}m` : '';
     li.className = `player-item${p.online === false ? ' offline' : ''}`;
     li.innerHTML = `
       <span class="player-meta">
@@ -260,7 +276,7 @@ function renderLobby(room) {
       </span>
       <span class="player-meta">
         ${p.isHost ? '<span class="badge-host">HOST</span>' : ''}
-        <small style="color:var(--text-muted)">${TEAM_LABELS[p.team] || 'FFA'} · Áo ${SHIRT_LABELS[p.shirtColor] || 'Đỏ'}</small>
+        <small style="color:var(--text-muted)">${TEAM_LABELS[p.team] || 'FFA'} · Áo ${SHIRT_LABELS[p.shirtColor] || 'Đỏ'}${geoLabel}</small>
       </span>
     `;
     el.playerList.appendChild(li);
@@ -331,6 +347,20 @@ function stopMatchTimers() {
     clearInterval(matchTimerInterval);
     matchTimerInterval = null;
   }
+  if (radarInterval) {
+    clearInterval(radarInterval);
+    radarInterval = null;
+  }
+}
+
+function startRadarLoop() {
+  if (radarInterval) clearInterval(radarInterval);
+  combatHud.renderRadarAndLock();
+  radarInterval = setInterval(() => {
+    if (activeScreen === 'game') {
+      combatHud.renderRadarAndLock();
+    }
+  }, 150);
 }
 
 function enterCountdownAndPlay(room) {
@@ -344,6 +374,8 @@ function enterCountdownAndPlay(room) {
   const maxHp = room.settings?.maxHp || 500;
   combatHud.resetForMatch(maxHp, selectedWeapon);
   combatHud.setEnabled(false);
+  geoTracker.start();
+  startRadarLoop();
   initGameCameraAndAI();
 
   let lastCount = -1;
@@ -428,6 +460,7 @@ function handleRoomUpdate(room) {
     el.countdownOverlay.classList.add('hidden');
     renderLobby(room);
     preloadAIInBackground();
+    geoTracker.start();
     if (activeScreen !== 'lobby') {
       showScreen('lobby');
       renderInviteQR(room.code);
@@ -441,6 +474,8 @@ function handleRoomUpdate(room) {
       showScreen('game');
       lockLandscape();
       requestWakeLock();
+      geoTracker.start();
+      startRadarLoop();
       combatHud.resetForMatch(room.settings?.maxHp || 500, me?.weapon || selectedWeapon);
       if (me) combatHud.syncLocalPlayer(me);
       combatHud.setEnabled(true);
@@ -454,7 +489,10 @@ function handleRoomUpdate(room) {
     stopMatchTimers();
     combatHud.setEnabled(false);
     releaseWakeLock();
-    renderScoreboard('HẾT GIỜ — KẾT QUẢ TRẬN ĐẤU', true);
+    const endTitle = room.winnerName
+      ? `CHIẾN THẮNG: ${room.winnerName.toUpperCase()}!`
+      : 'HẾT GIỜ — KẾT QUẢ TRẬN ĐẤU';
+    renderScoreboard(endTitle, true);
     el.scoreboardModal.classList.remove('hidden');
   }
 }
@@ -600,21 +638,26 @@ function bindEvents() {
     roomManager.updateSettings({
       maxPlayers: Number(el.settingMaxPlayers.value),
       durationSec: Number(el.settingDuration.value),
-      maxHp: Number(el.settingMaxHp.value)
+      maxHp: Number(el.settingMaxHp.value),
+      killLimit: Number(el.settingKillLimit?.value ?? 5)
     });
   };
   el.settingMaxPlayers.addEventListener('change', pushSettings);
   el.settingDuration.addEventListener('change', pushSettings);
   el.settingMaxHp.addEventListener('change', pushSettings);
+  el.settingKillLimit?.addEventListener('change', pushSettings);
 
-  // Start match
-  el.btnStart.addEventListener('click', () => {
+  // Start match (also requests iOS 13+ compass permission inside user gesture)
+  el.btnStart.addEventListener('click', async () => {
     audioManager.unlock();
+    await geoTracker.requestCompassPermission();
+    geoTracker.start();
     roomManager.startMatch();
   });
 
   // Leave room
   el.btnLeave.addEventListener('click', async () => {
+    geoTracker.stop();
     await roomManager.leaveRoom();
     releaseWakeLock();
     currentStatus = 'lobby';
@@ -657,6 +700,7 @@ function bindEvents() {
   }
   el.btnExitMatch.addEventListener('click', async () => {
     stopMatchTimers();
+    geoTracker.stop();
     combatHud.setEnabled(false);
     combatHud.clearTimers();
     cameraAI.stopCamera();
