@@ -518,14 +518,16 @@ export class RoomManager {
   }
 
   /**
-   * Resolves target opponent for real-world AR hit:
-   * 1) 1v1: guaranteed exact opponent (100% accurate, ignores shirt color).
-   * 2) 3+ players with GPS + Compass: closest bearing inside ±42° aim cone
-   *    (solves multi-color/patterned shirts completely!).
-   * 3) Shirt color tie-breaker if compass bearing isn't available yet.
-   * 4) Fallback to nearest/alive online opponent.
+   * Strict, fair target resolution (no more random HP loss in 3+ player fights!):
+   * 1) 1v1: guaranteed exact opponent (100% accurate).
+   * 2) 3+ players:
+   *    a. Manual target lock (if player tapped a target chip in-game).
+   *    b. GPS (accuracy <= 25m) + Compass bearing inside ±35° forward aim cone.
+   *       If compass + good GPS are active and nobody is in cone -> `out_of_cone`!
+   *    c. Unique shirt color match (only when 1 alive opponent matches that color).
+   *    Otherwise returns `ambiguous_target` instead of randomly deducting HP!
    */
-  resolveTarget(detectedShirtColor = null, geoTracker = null) {
+  resolveTarget(detectedShirtColor = null, geoTracker = null, lockedTargetId = null) {
     if (!this.latestRoom) return { targetId: null, targetName: null, reason: 'no_room', method: 'none' };
     const me = this.latestRoom.players?.[this.playerId];
     if (!me) return { targetId: null, targetName: null, reason: 'no_player', method: 'none' };
@@ -564,11 +566,34 @@ export class RoomManager {
       return { targetId: null, targetName: null, reason: 'all_dead', method: 'none' };
     }
 
-    // Priority 1: GPS + Compass bearing lock (handles multi-color shirts!)
-    if (geoTracker?.hasGps() && geoTracker?.hasCompass()) {
+    // Priority A: Explicit manual target lock chosen by player (indoor 3+ player reliability)
+    if (lockedTargetId) {
+      const locked = pool.find((p) => p.id === lockedTargetId);
+      if (locked) {
+        const metrics = geoTracker?.getTargetMetrics(locked.geo);
+        return {
+          targetId: locked.id,
+          targetName: locked.nickname,
+          reason: null,
+          method: 'manual',
+          distance: metrics?.distance ?? null,
+          absAngle: metrics?.absAngle ?? null
+        };
+      }
+    }
+
+    // Priority B: Good outdoor GPS (<= 25m) + Compass bearing inside strict ±35° forward cone
+    const snap = geoTracker?.getSnapshot();
+    const goodOutdoorGps =
+      geoTracker?.hasGps() &&
+      geoTracker?.hasCompass() &&
+      snap?.accuracy != null &&
+      snap.accuracy <= 25;
+
+    if (goodOutdoorGps) {
       const scored = pool
         .map((p) => ({ p, metrics: geoTracker.getTargetMetrics(p.geo) }))
-        .filter((x) => x.metrics != null && x.metrics.absAngle <= 45)
+        .filter((x) => x.metrics != null && x.metrics.absAngle <= 35)
         .sort((a, b) => a.metrics.absAngle - b.metrics.absAngle || a.metrics.distance - b.metrics.distance);
 
       if (scored.length > 0) {
@@ -582,41 +607,28 @@ export class RoomManager {
           absAngle: best.metrics.absAngle
         };
       }
+      return { targetId: null, targetName: null, reason: 'out_of_cone', method: 'compass' };
     }
 
-    // Priority 2: Shirt color tie-breaker
+    // Priority C: Unique shirt color match (never pick randomly when 2+ share a color!)
     if (detectedShirtColor) {
       const colorMatches = pool.filter((p) => p.shirtColor === detectedShirtColor);
-      if (colorMatches.length > 0) {
-        const pick = colorMatches[Math.floor(Math.random() * colorMatches.length)];
-        return { targetId: pick.id, targetName: pick.nickname, reason: null, method: 'color' };
+      if (colorMatches.length === 1) {
+        return {
+          targetId: colorMatches[0].id,
+          targetName: colorMatches[0].nickname,
+          reason: null,
+          method: 'color'
+        };
       }
     }
 
-    // Priority 3: Nearest GPS opponent or alive online fallback
-    const withDist = pool
-      .map((p) => ({ p, metrics: geoTracker?.getTargetMetrics(p.geo) }))
-      .filter((x) => x.metrics != null)
-      .sort((a, b) => a.metrics.distance - b.metrics.distance);
-
-    if (withDist.length > 0) {
-      const best = withDist[0];
-      return {
-        targetId: best.p.id,
-        targetName: best.p.nickname,
-        reason: null,
-        method: 'gps_nearest',
-        distance: best.metrics.distance,
-        absAngle: best.metrics.absAngle
-      };
-    }
-
-    const fallback = pool[Math.floor(Math.random() * pool.length)];
-    return { targetId: fallback.id, targetName: fallback.nickname, reason: null, method: 'fallback' };
+    // Never randomly hurt an innocent opponent behind you in 3+ player matches
+    return { targetId: null, targetName: null, reason: 'ambiguous_target', method: 'none' };
   }
 
-  resolveTargetId(detectedShirtColor = null, geoTracker = null) {
-    return this.resolveTarget(detectedShirtColor, geoTracker).targetId;
+  resolveTargetId(detectedShirtColor = null, geoTracker = null, lockedTargetId = null) {
+    return this.resolveTarget(detectedShirtColor, geoTracker, lockedTargetId).targetId;
   }
 
   /**
@@ -627,6 +639,7 @@ export class RoomManager {
     targetId = null,
     detectedShirtColor = null,
     geoTracker = null,
+    lockedTargetId = null,
     damage,
     isHeadshot,
     attackerName
@@ -643,7 +656,7 @@ export class RoomManager {
           reason: null,
           method: 'direct'
         }
-      : this.resolveTarget(detectedShirtColor, geoTracker);
+      : this.resolveTarget(detectedShirtColor, geoTracker, lockedTargetId);
 
     if (!resolved.targetId) {
       return { applied: false, reason: resolved.reason || 'no_target', method: resolved.method };

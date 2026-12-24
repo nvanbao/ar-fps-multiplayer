@@ -44,6 +44,38 @@ function classifyHsvPixel({ h, s, v }) {
 }
 
 /**
+ * Maps an HSV pixel into one of 12 fingerprint bins:
+ * 0..7 = 8 hue buckets (handles multi-color/patterned shirts cleanly),
+ * 8 = black, 9 = dark gray, 10 = light gray, 11 = white.
+ */
+function hsvToBin12({ h, s, v }) {
+  if (v <= 0.2) return 8;
+  if (s <= 0.18) {
+    if (v <= 0.42) return 9;
+    if (v <= 0.72) return 10;
+    return 11;
+  }
+  return Math.floor(((h + 22.5) % 360) / 45) & 7;
+}
+
+function normalizeVector(vec) {
+  let sumSq = 0;
+  for (let i = 0; i < vec.length; i++) sumSq += vec[i] * vec[i];
+  const norm = Math.sqrt(sumSq);
+  if (norm <= 1e-6) return vec;
+  const out = new Float32Array(vec.length);
+  for (let i = 0; i < vec.length; i++) out[i] = vec[i] / norm;
+  return out;
+}
+
+export function cosineSimilarity(a, b) {
+  if (!a || !b || a.length !== b.length) return 0;
+  let dot = 0;
+  for (let i = 0; i < a.length; i++) dot += a[i] * b[i];
+  return dot;
+}
+
+/**
  * Manages rear camera stream, lazy-loaded COCO-SSD person detection,
  * HSV chest shirt-color matching, mobile throttling, and Practice Mock Camera.
  */
@@ -60,6 +92,12 @@ export class CameraAI {
     this.sampleCanvas.height = 16;
     this.sampleCtx = this.sampleCanvas.getContext('2d', { willReadFrequently: true });
 
+    // Reusable downscaled inference canvas (3-4x faster COCO-SSD on weak phones)
+    this.inferCanvas = document.createElement('canvas');
+    this.inferCtx = this.inferCanvas.getContext('2d');
+    this.lowEndMode = this._detectLowEndDevice();
+    this.inferMaxWidth = this.lowEndMode ? 288 : 384;
+
     this.stream = null;
     this.model = null;
     this.loadingPromise = null;
@@ -67,7 +105,10 @@ export class CameraAI {
     this.showBoxes = true;
     this.detections = []; // Mapped to pre-zoom canvas px
     this.lastDetectAt = 0;
-    this.detectIntervalMs = 85; // ~12 FPS AI inference
+    this.lastDrawAt = 0;
+    this.overlayCleared = false;
+    this.detectIntervalMs = this.lowEndMode ? 220 : 120;
+    this.lastInferenceMs = 0;
     this.rafId = null;
     this.noCameraMode = false;
     this.inferenceInFlight = false;
@@ -75,6 +116,19 @@ export class CameraAI {
     this.pausedByTab = false;
     this.mockTargets = [];
     this.mockStartAt = 0;
+  }
+
+  _detectLowEndDevice() {
+    const cores = navigator.hardwareConcurrency || 4;
+    const mem = navigator.deviceMemory || 4;
+    return cores <= 4 || mem <= 3;
+  }
+
+  setPerformanceMode(mode = 'auto') {
+    this.lowEndMode = mode === 'low' ? true : mode === 'high' ? false : this._detectLowEndDevice();
+    this.inferMaxWidth = this.lowEndMode ? 288 : 384;
+    this.detectIntervalMs = this.lowEndMode ? 220 : 120;
+    return this.lowEndMode;
   }
 
   async startCamera() {
@@ -85,12 +139,15 @@ export class CameraAI {
       );
     }
 
+    const idealW = this.lowEndMode ? 640 : 960;
+    const idealH = this.lowEndMode ? 480 : 540;
+
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: idealW },
+          height: { ideal: idealH }
         },
         audio: false
       });
@@ -186,7 +243,20 @@ export class CameraAI {
             this._runInferenceStep();
           }
         }
-        this._drawOverlay();
+        // Skip redraw completely when boxes are hidden; cap redraw rate on weak phones
+        if (!this.showBoxes) {
+          if (!this.overlayCleared) {
+            this.clearOverlay();
+            this.overlayCleared = true;
+          }
+        } else {
+          this.overlayCleared = false;
+          const minDrawGap = this.lowEndMode ? 50 : 0;
+          if (ts - this.lastDrawAt >= minDrawGap) {
+            this.lastDrawAt = ts;
+            this._drawOverlay();
+          }
+        }
       }
 
       this.rafId = requestAnimationFrame(tick);
@@ -197,19 +267,69 @@ export class CameraAI {
 
   async _runInferenceStep() {
     this.inferenceInFlight = true;
+    const t0 = performance.now();
     try {
-      const preds = await this.model.detect(this.video, 6, 0.42);
+      const natW = this.video.videoWidth || 1;
+      const natH = this.video.videoHeight || 1;
+      const ratio = Math.min(1, this.inferMaxWidth / natW);
+      const iw = Math.max(160, Math.round(natW * ratio));
+      const ih = Math.max(90, Math.round(natH * ratio));
+      if (this.inferCanvas.width !== iw || this.inferCanvas.height !== ih) {
+        this.inferCanvas.width = iw;
+        this.inferCanvas.height = ih;
+      }
+
+      // Draw downscaled frame onto tiny offscreen canvas for fast CPU/WebGL inference
+      this.inferCtx.drawImage(this.video, 0, 0, iw, ih);
+      const preds = await this.model.detect(this.inferCanvas, this.lowEndMode ? 4 : 6, 0.52);
       if (this._isInferencePaused() || !this.running) return;
+
+      const scaleBackX = natW / iw;
+      const scaleBackY = natH / ih;
+      const prevDetections = this.detections;
+
       this.detections = preds
         .filter((p) => p.class === 'person')
         .map((p) => {
-          const viewportBox = this._mapBoxToViewport(p);
-          const shirtColor = this._sampleShirtColor(p.bbox);
-          return { ...viewportBox, shirtColor };
+          const rawVideoBox = [
+            p.bbox[0] * scaleBackX,
+            p.bbox[1] * scaleBackY,
+            p.bbox[2] * scaleBackX,
+            p.bbox[3] * scaleBackY
+          ];
+          const viewportBox = this._mapBoxToViewport({ bbox: rawVideoBox, score: p.score });
+          const shirtColor = this._sampleShirtColor(rawVideoBox);
+
+          // Temporal EMA smoothing so boxes stay steady on low-FPS budget phones
+          const match = prevDetections.find(
+            (prev) =>
+              Math.hypot(
+                prev.x + prev.w / 2 - (viewportBox.x + viewportBox.w / 2),
+                prev.y + prev.h / 2 - (viewportBox.y + viewportBox.h / 2)
+              ) < Math.max(80, viewportBox.w * 0.6)
+          );
+          if (match) {
+            const alpha = 0.58;
+            return {
+              x: match.x + (viewportBox.x - match.x) * alpha,
+              y: match.y + (viewportBox.y - match.y) * alpha,
+              w: match.w + (viewportBox.w - match.w) * alpha,
+              h: match.h + (viewportBox.h - match.h) * alpha,
+              score: viewportBox.score,
+              shirtColor: shirtColor || match.shirtColor,
+              rawBbox: rawVideoBox
+            };
+          }
+          return { ...viewportBox, shirtColor, rawBbox: rawVideoBox };
         });
     } catch {
       // Preserve last stable detection frame on transient GPU/WebGL hiccup
     } finally {
+      const dt = performance.now() - t0;
+      this.lastInferenceMs = Math.round(dt);
+      // Adaptive throttle: always leave headroom so touch events & FIRE stay instant
+      const minGap = this.lowEndMode ? 180 : 110;
+      this.detectIntervalMs = Math.max(minGap, Math.min(480, Math.round(dt * 1.45)));
       this.inferenceInFlight = false;
     }
   }
@@ -269,7 +389,9 @@ export class CameraAI {
         w: boxW,
         h: boxH,
         score: 0.99,
-        shirtColor: bot.shirtColor
+        shirtColor: bot.shirtColor,
+        mockBotId: bot.id,
+        rawBbox: null
       };
     });
   }
@@ -391,28 +513,58 @@ export class CameraAI {
     }
   }
 
+  /**
+   * Computes tight inner head & torso hitboxes inside the crude COCO-SSD outer box
+   * so shooting empty ceiling/wall/plant background corners never registers false hits.
+   */
+  _getTightHitZones(box) {
+    const head = {
+      x: box.x + box.w * 0.32,
+      y: box.y + box.h * 0.06,
+      w: box.w * 0.36,
+      h: box.h * 0.18
+    };
+    const body = {
+      x: box.x + box.w * 0.23,
+      y: box.y + box.h * 0.24,
+      w: box.w * 0.54,
+      h: box.h * 0.72
+    };
+    return { head, body };
+  }
+
   _drawBoxesOnly() {
     this.detections.forEach((box) => {
-      const headH = box.h * 0.2;
-      this.ctx.strokeStyle = 'rgba(0, 240, 255, 0.82)';
-      this.ctx.lineWidth = 2;
+      const { head, body } = this._getTightHitZones(box);
+
+      // Subtle dashed outer AI bounding box (raw COCO-SSD reference only)
+      this.ctx.save();
+      this.ctx.setLineDash([5, 5]);
+      this.ctx.strokeStyle = 'rgba(0, 240, 255, 0.38)';
+      this.ctx.lineWidth = 1.2;
       this.ctx.strokeRect(box.x, box.y, box.w, box.h);
+      this.ctx.restore();
 
-      // Headshot zone (top 20%)
-      this.ctx.fillStyle = 'rgba(255, 59, 92, 0.16)';
-      this.ctx.fillRect(box.x, box.y, box.w, headH);
-      this.ctx.strokeStyle = 'rgba(250, 204, 21, 0.9)';
-      this.ctx.lineWidth = 1.5;
-      this.ctx.strokeRect(box.x, box.y, box.w, headH);
+      // Active Body hitbox (solid cyan-green)
+      this.ctx.strokeStyle = 'rgba(34, 197, 94, 0.9)';
+      this.ctx.lineWidth = 2;
+      this.ctx.strokeRect(body.x, body.y, body.w, body.h);
 
-      // Label with detected shirt color
+      // Active Headshot hitbox (centered upper silhouette only)
+      this.ctx.fillStyle = 'rgba(255, 59, 92, 0.22)';
+      this.ctx.fillRect(head.x, head.y, head.w, head.h);
+      this.ctx.strokeStyle = 'rgba(250, 204, 21, 0.95)';
+      this.ctx.lineWidth = 1.8;
+      this.ctx.strokeRect(head.x, head.y, head.w, head.h);
+
+      // Compact label above active head box
       const pct = Math.round(box.score * 100);
-      const tag = `PERSON ${pct}%${box.shirtColor ? ` · ${box.shirtColor.toUpperCase()}` : ''}`;
-      this.ctx.fillStyle = 'rgba(9, 13, 22, 0.78)';
-      this.ctx.fillRect(box.x, Math.max(0, box.y - 18), Math.max(96, tag.length * 6.5), 16);
-      this.ctx.fillStyle = COLOR_DISPLAY[box.shirtColor] || '#00f0ff';
-      this.ctx.font = 'bold 11px sans-serif';
-      this.ctx.fillText(tag, box.x + 4, Math.max(12, box.y - 6));
+      const tag = `TARGET ${pct}%`;
+      this.ctx.fillStyle = 'rgba(9, 13, 22, 0.8)';
+      this.ctx.fillRect(head.x, Math.max(0, head.y - 18), 78, 16);
+      this.ctx.fillStyle = COLOR_DISPLAY[box.shirtColor] || '#4ade80';
+      this.ctx.font = 'bold 10px sans-serif';
+      this.ctx.fillText(tag, head.x + 4, Math.max(12, head.y - 6));
     });
   }
 
@@ -421,42 +573,139 @@ export class CameraAI {
   }
 
   /**
-   * Checks crosshair hit accounting for CSS AIM zoom AND a forgiving ~2.8% screen-width
-   * aim tolerance for crisp real-world mobile gunplay.
+   * Extracts a compact 24-float 2-zone HSV outfit fingerprint (upper chest + lower torso).
+   * Handles multi-colored, striped, or patterned shirts without any QR stickers!
    */
-  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1, toleranceRatio = 0.028) {
+  extractOutfitSignature(detection) {
+    if (!detection) return null;
+    if (this.noCameraMode && detection.mockBotId) {
+      const vec = new Float32Array(24);
+      const bin = detection.shirtColor === 'blue' ? 5 : detection.shirtColor === 'green' ? 3 : 0;
+      vec[bin] = 0.7;
+      vec[12 + 8] = 0.7; // dark pants
+      return normalizeVector(vec);
+    }
+    const rawBbox = detection.rawBbox;
+    if (!rawBbox || !this.video || this.video.readyState < 2) return null;
+
+    const [vx, vy, vw, vh] = rawBbox;
+    const natW = this.video.videoWidth || 1;
+    const natH = this.video.videoHeight || 1;
+
+    const sx = Math.max(0, Math.min(natW - 1, vx + vw * 0.26));
+    const sy = Math.max(0, Math.min(natH - 1, vy + vh * 0.26));
+    const sw = Math.max(1, Math.min(natW - sx, vw * 0.48));
+    const sh = Math.max(1, Math.min(natH - sy, vh * 0.54));
+
+    try {
+      this.sampleCtx.drawImage(this.video, sx, sy, sw, sh, 0, 0, 16, 16);
+      const { data } = this.sampleCtx.getImageData(0, 0, 16, 16);
+      const hist = new Float32Array(24);
+
+      for (let y = 0; y < 16; y++) {
+        const zoneOffset = y < 8 ? 0 : 12;
+        for (let x = 0; x < 16; x++) {
+          const idx = (y * 16 + x) * 4;
+          const bin = hsvToBin12(rgbToHsv(data[idx], data[idx + 1], data[idx + 2]));
+          hist[zoneOffset + bin] += 1;
+        }
+      }
+      return normalizeVector(hist);
+    } catch {
+      return null;
+    }
+  }
+
+  /**
+   * Captures the outfit fingerprint of the person currently under the crosshair.
+   */
+  captureSignatureAtCrosshair(crosshairX, crosshairY, zoomScale = 1) {
+    const hit = this.checkCrosshairHit(crosshairX, crosshairY, zoomScale, 0.04, true);
+    if (!hit.hit || !hit.signature) {
+      return { ok: false, signature: null, shirtColor: null };
+    }
+    return { ok: true, signature: hit.signature, shirtColor: hit.shirtColor };
+  }
+
+  /**
+   * Matches an extracted 24-float signature against saved player signatures (Map or Object).
+   * Requires minimum cosine similarity >= 0.74 and margin >= 0.05 to prevent wrong-target hits.
+   */
+  matchOutfitSignature(sig, signaturesMap) {
+    if (!sig || !signaturesMap || signaturesMap.size === 0) {
+      return { matchedId: null, score: 0, margin: 0, ambiguous: false };
+    }
+    const entries = [];
+    signaturesMap.forEach((entry, pid) => {
+      if (entry?.sig) {
+        entries.push({ pid, entry, score: cosineSimilarity(sig, entry.sig) });
+      }
+    });
+    if (entries.length === 0) {
+      return { matchedId: null, score: 0, margin: 0, ambiguous: false };
+    }
+    entries.sort((a, b) => b.score - a.score);
+    const best = entries[0];
+    const second = entries[1]?.score ?? 0;
+    const margin = best.score - second;
+    if (best.score < 0.74) {
+      return { matchedId: null, score: best.score, margin, ambiguous: false };
+    }
+    if (entries.length > 1 && margin < 0.05) {
+      return { matchedId: null, score: best.score, margin, ambiguous: true };
+    }
+    return {
+      matchedId: best.pid,
+      entry: best.entry,
+      score: best.score,
+      margin,
+      ambiguous: false
+    };
+  }
+
+  /**
+   * Checks crosshair hit ONLY against the tightened inner Head & Body silhouette zones
+   * (never the empty corners of the crude outer COCO-SSD rectangle).
+   */
+  checkCrosshairHit(crosshairX, crosshairY, zoomScale = 1, toleranceRatio = 0.008, includeSignature = false) {
     const cx = this.canvas.width / 2;
     const cy = this.canvas.height / 2;
     const px = cx + (crosshairX - cx) / zoomScale;
     const py = cy + (crosshairY - cy) / zoomScale;
-    const tolerance = (this.canvas.width * toleranceRatio) / zoomScale;
+    const tol = (this.canvas.width * toleranceRatio) / zoomScale;
 
     let bestHit = null;
     let bestDist = Infinity;
 
     for (const box of this.detections) {
-      const expandedLeft = box.x - tolerance;
-      const expandedRight = box.x + box.w + tolerance;
-      const expandedTop = box.y - tolerance;
-      const expandedBottom = box.y + box.h + tolerance;
+      const { head, body } = this._getTightHitZones(box);
+      const inHead =
+        px >= head.x - tol &&
+        px <= head.x + head.w + tol &&
+        py >= head.y - tol &&
+        py <= head.y + head.h + tol;
+      const inBody =
+        px >= body.x - tol &&
+        px <= body.x + body.w + tol &&
+        py >= body.y - tol &&
+        py <= body.y + body.h + tol;
 
-      if (px >= expandedLeft && px <= expandedRight && py >= expandedTop && py <= expandedBottom) {
-        const boxCx = box.x + box.w / 2;
-        const boxCy = box.y + box.h / 2;
-        const dist = Math.hypot(px - boxCx, py - boxCy);
+      if (inHead || inBody) {
+        const refBox = inHead ? head : body;
+        const dist = Math.hypot(px - (refBox.x + refBox.w / 2), py - (refBox.y + refBox.h / 2));
         if (dist < bestDist) {
           bestDist = dist;
-          const relY = Math.max(0, Math.min(1, (py - box.y) / Math.max(1, box.h)));
           bestHit = {
             hit: true,
-            isHeadshot: relY <= 0.2,
+            isHeadshot: inHead,
             shirtColor: box.shirtColor || null,
-            bbox: box
+            bbox: box,
+            signature: includeSignature ? this.extractOutfitSignature(box) : null
           };
         }
       }
     }
 
-    return bestHit || { hit: false, isHeadshot: false, shirtColor: null, bbox: null };
+    return bestHit || { hit: false, isHeadshot: false, shirtColor: null, bbox: null, signature: null };
   }
 }

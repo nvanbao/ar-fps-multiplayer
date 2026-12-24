@@ -9,6 +9,7 @@ const NICKNAME_KEY = 'ar_fps_nickname';
 const TEAM_KEY = 'ar_fps_team';
 const SHIRT_KEY = 'ar_fps_shirt_color';
 const WEAPON_KEY = 'ar_fps_weapon';
+const PERF_KEY = 'ar_fps_perf_mode';
 
 const TEAM_LABELS = {
   ffa: 'FFA',
@@ -85,6 +86,7 @@ const el = {
   btnResume: document.getElementById('btn-resume'),
   btnToggleBoxes: document.getElementById('btn-toggle-boxes'),
   btnToggleWeapon: document.getElementById('btn-toggle-weapon'),
+  btnTogglePerf: document.getElementById('btn-toggle-perf'),
   weaponRig: document.getElementById('weapon-rig'),
   btnExitMatch: document.getElementById('btn-exit-match'),
   pauseModal: document.getElementById('pause-modal'),
@@ -123,6 +125,18 @@ let cameraReady = false;
 let currentStatus = 'lobby';
 let boxesVisible = true;
 let showWeapon = true;
+let perfMode = localStorage.getItem(PERF_KEY) || 'auto';
+
+function applyPerfMode(mode) {
+  perfMode = mode;
+  localStorage.setItem(PERF_KEY, mode);
+  const isLow = cameraAI.setPerformanceMode(mode);
+  document.body.classList.toggle('perf-low', isLow);
+  if (el.btnTogglePerf) {
+    const label = mode === 'low' ? 'MƯỢT (MÁY YẾU)' : mode === 'high' ? 'CAO' : `TỰ ĐỘNG (${isLow ? 'MƯỢT' : 'CAO'})`;
+    el.btnTogglePerf.textContent = `Chế độ mượt: ${label}`;
+  }
+}
 let wakeLockSentinel = null;
 let aiPreloadStarted = false;
 
@@ -356,11 +370,12 @@ function stopMatchTimers() {
 function startRadarLoop() {
   if (radarInterval) clearInterval(radarInterval);
   combatHud.renderRadarAndLock();
+  const intervalMs = cameraAI.lowEndMode ? 480 : 280;
   radarInterval = setInterval(() => {
     if (activeScreen === 'game') {
       combatHud.renderRadarAndLock();
     }
-  }, 150);
+  }, intervalMs);
 }
 
 function enterCountdownAndPlay(room) {
@@ -698,6 +713,15 @@ function bindEvents() {
       el.btnToggleWeapon.textContent = `Hiển thị súng: ${showWeapon ? 'BẬT' : 'TẮT'}`;
     });
   }
+  if (el.btnTogglePerf) {
+    el.btnTogglePerf.addEventListener('click', () => {
+      const order = ['auto', 'low', 'high'];
+      const next = order[(order.indexOf(perfMode) + 1) % order.length];
+      applyPerfMode(next);
+      if (activeScreen === 'game') startRadarLoop();
+      showToast(el.btnTogglePerf.textContent);
+    });
+  }
   el.btnExitMatch.addEventListener('click', async () => {
     stopMatchTimers();
     geoTracker.stop();
@@ -747,6 +771,7 @@ async function bootstrap() {
   }
 
   bindEvents();
+  applyPerfMode(perfMode);
   updateOrientationOverlay();
 
   // Auto-reconnect if player refreshed (F5) during an active room/match

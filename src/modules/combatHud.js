@@ -55,6 +55,7 @@ export class CombatHud {
       reloadBanner: document.getElementById('reload-banner'),
       crosshair: document.getElementById('crosshair'),
       targetLockPill: document.getElementById('target-lock-pill'),
+      manualTargetBar: document.getElementById('manual-target-bar'),
       radarCanvas: document.getElementById('radar-canvas'),
       geoStatus: document.getElementById('geo-status'),
       hitmarker: document.getElementById('hitmarker'),
@@ -96,6 +97,8 @@ export class CombatHud {
     this.kills = 0;
     this.deaths = 0;
     this.alive = true;
+    this.lockedTargetId = null;
+    this.scannedOutfits = new Map(); // Zero-QR local 24-float HSV outfit fingerprints
     this.spawnProtectedUntil = 0;
     this.shieldUntil = 0;
 
@@ -176,6 +179,9 @@ export class CombatHud {
     this.kills = 0;
     this.deaths = 0;
     this.alive = true;
+    this.lockedTargetId = null;
+    this.scannedOutfits.clear();
+    this._lastTargetBarKey = '';
     this.reloading = false;
     this.aiming = false;
     this.spawnProtectedUntil = 0;
@@ -475,16 +481,41 @@ export class CombatHud {
     const cx = window.innerWidth / 2;
     const cy = window.innerHeight / 2;
     const zoomScale = this.aiming ? w.zoomScale : 1;
-    const result = this.cameraAI.checkCrosshairHit(cx, cy, zoomScale, w.hitTolerance);
+    const useOutfitMatch = this.scannedOutfits.size > 0;
+    const result = this.cameraAI.checkCrosshairHit(cx, cy, zoomScale, w.hitTolerance, useOutfitMatch);
 
     if (result.hit) {
+      let directTargetId = null;
+      let matchPct = null;
+
+      // Zero-QR anti-friendly-fire & multi-color outfit identification
+      if (useOutfitMatch && result.signature) {
+        const match = this.cameraAI.matchOutfitSignature(result.signature, this.scannedOutfits);
+        if (match.matchedId) {
+          if (match.entry?.isAlly) {
+            audioManager.playShieldBlock(0);
+            this.spawnFloatingText(`ĐỒNG ĐỘI (${match.entry.name}) — KHÔNG BẮN NHẦM!`, cx, cy - 22, false, '#4ade80', true);
+            if (this.ammo <= 0) this.triggerReload();
+            return;
+          }
+          directTargetId = match.matchedId;
+          matchPct = Math.round(match.score * 100);
+        } else if (match.ambiguous) {
+          this.spawnFloatingText('2 NGƯỜI GẦN GIỐNG NHAU — QUÉT LẠI', cx, cy - 22, false, '#facc15', true);
+          if (this.ammo <= 0) this.triggerReload();
+          return;
+        }
+      }
+
       const damage = result.isHeadshot
         ? randInt(w.headDamage[0], w.headDamage[1])
         : randInt(w.bodyDamage[0], w.bodyDamage[1]);
 
       const outcome = await this.roomManager.sendHitEvent({
+        targetId: directTargetId,
         detectedShirtColor: result.shirtColor,
         geoTracker: this.geoTracker,
+        lockedTargetId: this.lockedTargetId,
         damage,
         isHeadshot: result.isHeadshot
       });
@@ -499,6 +530,8 @@ export class CombatHud {
           same_team: 'CÙNG ĐỘI (KHÔNG TRỪ HP)',
           target_dead: 'ĐỐI THỦ ĐÃ HẠ',
           all_dead: 'CHỜ ĐỐI THỦ HỒI SINH',
+          out_of_cone: 'KHÔNG ĐÚNG HƯỚNG LA BÀN',
+          ambiguous_target: 'CHĨA TÂM → BẤM TÊN ĐỂ QUÉT ÁO',
           tx_error: 'LỖI ĐỒNG BỘ FIREBASE',
           tx_aborted: 'THỬ BẮN LẠI'
         };
@@ -515,7 +548,8 @@ export class CombatHud {
         }
 
         this._showHitmarker(result.isHeadshot);
-        const targetLabel = outcome.targetName ? ` (${outcome.targetName})` : '';
+        const matchTag = matchPct ? ` ${matchPct}%` : '';
+        const targetLabel = outcome.targetName ? ` (${outcome.targetName}${matchTag})` : '';
         const label = outcome.shielded
           ? `-${shownDmg} 🛡`
           : result.isHeadshot
@@ -654,24 +688,107 @@ export class CombatHud {
     setTimeout(() => node.remove(), 860);
   }
 
+  _renderManualTargetBar(room, me) {
+    const bar = this.el.manualTargetBar;
+    if (!bar) return;
+    if (!room?.players || !me || !this.enabled) {
+      bar.classList.add('hidden');
+      return;
+    }
+    const others = Object.values(room.players).filter((p) => p.id !== this.roomManager.playerId);
+    // Only show scan/lock strip in 3+ player matches (1v1 is already 100% exact)
+    if (others.length < 2) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    const key = others
+      .map((p) => `${p.id}:${p.alive ? 1 : 0}:${this.lockedTargetId === p.id ? 1 : 0}:${this.scannedOutfits.has(p.id) ? 1 : 0}`)
+      .join('|');
+    if (this._lastTargetBarKey === key) return;
+    this._lastTargetBarKey = key;
+
+    bar.innerHTML = '';
+    others.forEach((p) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const isAlly = me.team !== 'ffa' && p.team === me.team;
+      const active = this.lockedTargetId === p.id;
+      const scanned = this.scannedOutfits.has(p.id);
+      btn.className = `target-chip${active ? ' active' : ''}${isAlly ? ' ally' : ''}${scanned ? ' scanned' : ''}${p.alive ? '' : ' dead'}`;
+      const prefix = scanned ? '● ' : active ? '🎯 ' : isAlly ? '🛡 ' : '';
+      btn.textContent = `${prefix}${p.nickname}`;
+      btn.disabled = !p.alive && !scanned;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        const cx = window.innerWidth / 2;
+        const cy = window.innerHeight / 2;
+        const zoomScale = this.aiming ? this.currentWeapon.zoomScale : 1;
+        // 1-tap Zero-QR Outfit Scan if a person is currently inside crosshair!
+        const cap = this.cameraAI.captureSignatureAtCrosshair(cx, cy, zoomScale);
+        if (cap.ok && cap.signature) {
+          this.scannedOutfits.set(p.id, { sig: cap.signature, name: p.nickname, isAlly });
+          this.lockedTargetId = isAlly ? null : p.id;
+          safeVibrate(28);
+          this.spawnFloatingText(
+            `ĐÃ QUÉT ÁO: ${p.nickname} ✓`,
+            cx,
+            cy - 30,
+            false,
+            isAlly ? '#4ade80' : '#00f0ff',
+            true
+          );
+        } else if (!isAlly) {
+          this.lockedTargetId = this.lockedTargetId === p.id ? null : p.id;
+          if (this.lockedTargetId === p.id) {
+            this.spawnFloatingText('CHĨA VÀO BẠN ĐỂ QUÉT ÁO', cx, cy - 30, false, '#facc15', true);
+          }
+        }
+        this._lastTargetBarKey = '';
+        this.renderRadarAndLock();
+      });
+      bar.appendChild(btn);
+    });
+
+    if (this.scannedOutfits.size > 0) {
+      const clearBtn = document.createElement('button');
+      clearBtn.type = 'button';
+      clearBtn.className = 'target-chip target-reset';
+      clearBtn.textContent = '↺';
+      clearBtn.title = 'Xóa mẫu áo đã quét';
+      clearBtn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.scannedOutfits.clear();
+        this.lockedTargetId = null;
+        this._lastTargetBarKey = '';
+        this.renderRadarAndLock();
+      });
+      bar.appendChild(clearBtn);
+    }
+  }
+
   renderRadarAndLock() {
     const room = this.roomManager.latestRoom;
     const me = room?.players?.[this.roomManager.playerId];
     const snap = this.geoTracker?.getSnapshot();
 
+    this._renderManualTargetBar(room, me);
+
     // Update target lock indicator below crosshair
     if (this.el.targetLockPill && this.enabled) {
-      const target = this.roomManager.resolveTarget(null, this.geoTracker);
+      const target = this.roomManager.resolveTarget(null, this.geoTracker, this.lockedTargetId);
       if (target.targetId && target.targetName) {
         const distStr = target.distance != null ? ` · ${Math.round(target.distance)}m` : '';
         const methodStr =
-          target.method === 'compass'
-            ? 'LA BÀN'
-            : target.method === '1v1'
-              ? '1V1'
-              : target.method === 'gps_nearest'
-                ? 'GPS GẦN'
-                : 'AI';
+          target.method === 'manual'
+            ? 'KHÓA TAY'
+            : target.method === 'compass'
+              ? 'LA BÀN'
+              : target.method === '1v1'
+                ? '1V1'
+                : target.method === 'color'
+                  ? 'ÁO'
+                  : 'AI';
         this.el.targetLockPill.textContent = `LOCK: ${target.targetName}${distStr} [${methodStr}]`;
         this.el.targetLockPill.classList.remove('hidden');
       } else {

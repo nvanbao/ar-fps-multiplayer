@@ -16,7 +16,7 @@ export const WEAPONS = {
     bodyDamage: [25, 35],
     headDamage: [60, 80],
     zoomScale: 1.38,
-    hitTolerance: 0.028,
+    hitTolerance: 0.008,
     accent: '#00f0ff',
     hasScope: false
   },
@@ -31,7 +31,7 @@ export const WEAPONS = {
     bodyDamage: [55, 72],
     headDamage: [88, 100],
     zoomScale: 1.18,
-    hitTolerance: 0.055,
+    hitTolerance: 0.018,
     accent: '#f97316',
     hasScope: false
   },
@@ -46,7 +46,7 @@ export const WEAPONS = {
     bodyDamage: [50, 65],
     headDamage: [95, 100],
     zoomScale: 2.15,
-    hitTolerance: 0.022,
+    hitTolerance: 0.005,
     accent: '#a855f7',
     hasScope: true
   }
