@@ -1801,3 +1801,78 @@ select:focus {
   box-shadow: 0 0 14px rgba(250, 204, 21, 0.25);
   pointer-events: none;
 }
+
+/* ===================================
+   LOW-END PERFORMANCE MODE & MANUAL TARGET LOCK BAR
+   =================================== */
+.manual-target-bar {
+  position: absolute;
+  top: max(46px, calc(env(safe-area-inset-top) + 36px));
+  left: 50%;
+  transform: translateX(-50%);
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+  max-width: 52vw;
+  z-index: 22;
+  pointer-events: auto;
+}
+
+.target-chip {
+  padding: 4px 9px;
+  border-radius: 999px;
+  font-size: 10px;
+  font-weight: 800;
+  color: #e2e8f0;
+  background: rgba(6, 12, 24, 0.8);
+  border: 1px solid rgba(148, 163, 184, 0.4);
+  cursor: pointer;
+  white-space: nowrap;
+}
+
+.target-chip.active {
+  color: #03131e;
+  background: #facc15;
+  border-color: #fde047;
+  box-shadow: 0 0 12px rgba(250, 204, 21, 0.5);
+}
+
+.target-chip.dead {
+  opacity: 0.4;
+  text-decoration: line-through;
+}
+
+/* Strip GPU-heavy blurs, glow filters & infinite idle animations on weak phones */
+body.perf-low .card,
+body.perf-low .hud-icon-btn,
+body.perf-low .hud-timer,
+body.perf-low .hp-readout,
+body.perf-low .ai-badge,
+body.perf-low .hud-kd,
+body.perf-low .skill-btn,
+body.perf-low .aim-btn,
+body.perf-low .ammo-text,
+body.perf-low .reload-btn,
+body.perf-low .weapon-switch-btn,
+body.perf-low .modal-overlay {
+  backdrop-filter: none !important;
+  -webkit-backdrop-filter: none !important;
+}
+
+body.perf-low .bg-tactical-grid,
+body.perf-low .bg-scanline,
+body.perf-low .bg-glow,
+body.perf-low .fire-ring {
+  display: none !important;
+}
+
+body.perf-low .weapon-rig {
+  animation: none !important;
+}
+
+body.perf-low .weapon-svg,
+body.perf-low .weapon-svg *,
+body.perf-low .damage-direction {
+  filter: none !important;
+}

@@ -55,6 +55,7 @@ export class CombatHud {
       reloadBanner: document.getElementById('reload-banner'),
       crosshair: document.getElementById('crosshair'),
       targetLockPill: document.getElementById('target-lock-pill'),
+      manualTargetBar: document.getElementById('manual-target-bar'),
       radarCanvas: document.getElementById('radar-canvas'),
       geoStatus: document.getElementById('geo-status'),
       hitmarker: document.getElementById('hitmarker'),
@@ -96,6 +97,7 @@ export class CombatHud {
     this.kills = 0;
     this.deaths = 0;
     this.alive = true;
+    this.lockedTargetId = null;
     this.spawnProtectedUntil = 0;
     this.shieldUntil = 0;
 
@@ -176,6 +178,7 @@ export class CombatHud {
     this.kills = 0;
     this.deaths = 0;
     this.alive = true;
+    this.lockedTargetId = null;
     this.reloading = false;
     this.aiming = false;
     this.spawnProtectedUntil = 0;
@@ -485,6 +488,7 @@ export class CombatHud {
       const outcome = await this.roomManager.sendHitEvent({
         detectedShirtColor: result.shirtColor,
         geoTracker: this.geoTracker,
+        lockedTargetId: this.lockedTargetId,
         damage,
         isHeadshot: result.isHeadshot
       });
@@ -499,6 +503,8 @@ export class CombatHud {
           same_team: 'CÙNG ĐỘI (KHÔNG TRỪ HP)',
           target_dead: 'ĐỐI THỦ ĐÃ HẠ',
           all_dead: 'CHỜ ĐỐI THỦ HỒI SINH',
+          out_of_cone: 'KHÔNG ĐÚNG HƯỚNG LA BÀN',
+          ambiguous_target: 'KHÓA MỤC TIÊU (CHỌN TÊN)',
           tx_error: 'LỖI ĐỒNG BỘ FIREBASE',
           tx_aborted: 'THỬ BẮN LẠI'
         };
@@ -654,24 +660,68 @@ export class CombatHud {
     setTimeout(() => node.remove(), 860);
   }
 
+  _renderManualTargetBar(room, me) {
+    const bar = this.el.manualTargetBar;
+    if (!bar) return;
+    if (!room?.players || !me || !this.enabled) {
+      bar.classList.add('hidden');
+      return;
+    }
+    const opponents = Object.values(room.players).filter(
+      (p) => p.id !== this.roomManager.playerId && (me.team === 'ffa' || p.team !== me.team)
+    );
+    // Only show quick-lock strip in 3+ player matches (1v1 is already 100% exact)
+    if (opponents.length < 2) {
+      bar.classList.add('hidden');
+      return;
+    }
+    bar.classList.remove('hidden');
+    const key = opponents
+      .map((p) => `${p.id}:${p.alive ? 1 : 0}:${this.lockedTargetId === p.id ? 1 : 0}`)
+      .join('|');
+    if (this._lastTargetBarKey === key) return;
+    this._lastTargetBarKey = key;
+
+    bar.innerHTML = '';
+    opponents.forEach((p) => {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      const active = this.lockedTargetId === p.id;
+      btn.className = `target-chip${active ? ' active' : ''}${p.alive ? '' : ' dead'}`;
+      btn.textContent = active ? `🎯 ${p.nickname}` : p.nickname;
+      btn.disabled = !p.alive;
+      btn.addEventListener('pointerdown', (e) => {
+        e.preventDefault();
+        this.lockedTargetId = this.lockedTargetId === p.id ? null : p.id;
+        this._lastTargetBarKey = '';
+        this.renderRadarAndLock();
+      });
+      bar.appendChild(btn);
+    });
+  }
+
   renderRadarAndLock() {
     const room = this.roomManager.latestRoom;
     const me = room?.players?.[this.roomManager.playerId];
     const snap = this.geoTracker?.getSnapshot();
 
+    this._renderManualTargetBar(room, me);
+
     // Update target lock indicator below crosshair
     if (this.el.targetLockPill && this.enabled) {
-      const target = this.roomManager.resolveTarget(null, this.geoTracker);
+      const target = this.roomManager.resolveTarget(null, this.geoTracker, this.lockedTargetId);
       if (target.targetId && target.targetName) {
         const distStr = target.distance != null ? ` · ${Math.round(target.distance)}m` : '';
         const methodStr =
-          target.method === 'compass'
-            ? 'LA BÀN'
-            : target.method === '1v1'
-              ? '1V1'
-              : target.method === 'gps_nearest'
-                ? 'GPS GẦN'
-                : 'AI';
+          target.method === 'manual'
+            ? 'KHÓA TAY'
+            : target.method === 'compass'
+              ? 'LA BÀN'
+              : target.method === '1v1'
+                ? '1V1'
+                : target.method === 'color'
+                  ? 'ÁO'
+                  : 'AI';
         this.el.targetLockPill.textContent = `LOCK: ${target.targetName}${distStr} [${methodStr}]`;
         this.el.targetLockPill.classList.remove('hidden');
       } else {

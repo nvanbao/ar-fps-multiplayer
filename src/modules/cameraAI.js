@@ -60,6 +60,12 @@ export class CameraAI {
     this.sampleCanvas.height = 16;
     this.sampleCtx = this.sampleCanvas.getContext('2d', { willReadFrequently: true });
 
+    // Reusable downscaled inference canvas (3-4x faster COCO-SSD on weak phones)
+    this.inferCanvas = document.createElement('canvas');
+    this.inferCtx = this.inferCanvas.getContext('2d');
+    this.lowEndMode = this._detectLowEndDevice();
+    this.inferMaxWidth = this.lowEndMode ? 288 : 384;
+
     this.stream = null;
     this.model = null;
     this.loadingPromise = null;
@@ -67,7 +73,8 @@ export class CameraAI {
     this.showBoxes = true;
     this.detections = []; // Mapped to pre-zoom canvas px
     this.lastDetectAt = 0;
-    this.detectIntervalMs = 85; // ~12 FPS AI inference
+    this.detectIntervalMs = this.lowEndMode ? 220 : 120;
+    this.lastInferenceMs = 0;
     this.rafId = null;
     this.noCameraMode = false;
     this.inferenceInFlight = false;
@@ -75,6 +82,19 @@ export class CameraAI {
     this.pausedByTab = false;
     this.mockTargets = [];
     this.mockStartAt = 0;
+  }
+
+  _detectLowEndDevice() {
+    const cores = navigator.hardwareConcurrency || 4;
+    const mem = navigator.deviceMemory || 4;
+    return cores <= 4 || mem <= 3;
+  }
+
+  setPerformanceMode(mode = 'auto') {
+    this.lowEndMode = mode === 'low' ? true : mode === 'high' ? false : this._detectLowEndDevice();
+    this.inferMaxWidth = this.lowEndMode ? 288 : 384;
+    this.detectIntervalMs = this.lowEndMode ? 220 : 120;
+    return this.lowEndMode;
   }
 
   async startCamera() {
@@ -85,12 +105,15 @@ export class CameraAI {
       );
     }
 
+    const idealW = this.lowEndMode ? 640 : 960;
+    const idealH = this.lowEndMode ? 480 : 540;
+
     try {
       this.stream = await navigator.mediaDevices.getUserMedia({
         video: {
           facingMode: { ideal: 'environment' },
-          width: { ideal: 1280 },
-          height: { ideal: 720 }
+          width: { ideal: idealW },
+          height: { ideal: idealH }
         },
         audio: false
       });
@@ -197,19 +220,68 @@ export class CameraAI {
 
   async _runInferenceStep() {
     this.inferenceInFlight = true;
+    const t0 = performance.now();
     try {
-      const preds = await this.model.detect(this.video, 6, 0.5);
+      const natW = this.video.videoWidth || 1;
+      const natH = this.video.videoHeight || 1;
+      const ratio = Math.min(1, this.inferMaxWidth / natW);
+      const iw = Math.max(160, Math.round(natW * ratio));
+      const ih = Math.max(90, Math.round(natH * ratio));
+      if (this.inferCanvas.width !== iw || this.inferCanvas.height !== ih) {
+        this.inferCanvas.width = iw;
+        this.inferCanvas.height = ih;
+      }
+
+      // Draw downscaled frame onto tiny offscreen canvas for fast CPU/WebGL inference
+      this.inferCtx.drawImage(this.video, 0, 0, iw, ih);
+      const preds = await this.model.detect(this.inferCanvas, this.lowEndMode ? 4 : 6, 0.52);
       if (this._isInferencePaused() || !this.running) return;
+
+      const scaleBackX = natW / iw;
+      const scaleBackY = natH / ih;
+      const prevDetections = this.detections;
+
       this.detections = preds
         .filter((p) => p.class === 'person')
         .map((p) => {
-          const viewportBox = this._mapBoxToViewport(p);
-          const shirtColor = this._sampleShirtColor(p.bbox);
+          const rawVideoBox = [
+            p.bbox[0] * scaleBackX,
+            p.bbox[1] * scaleBackY,
+            p.bbox[2] * scaleBackX,
+            p.bbox[3] * scaleBackY
+          ];
+          const viewportBox = this._mapBoxToViewport({ bbox: rawVideoBox, score: p.score });
+          const shirtColor = this._sampleShirtColor(rawVideoBox);
+
+          // Temporal EMA smoothing so boxes stay steady on low-FPS budget phones
+          const match = prevDetections.find(
+            (prev) =>
+              Math.hypot(
+                prev.x + prev.w / 2 - (viewportBox.x + viewportBox.w / 2),
+                prev.y + prev.h / 2 - (viewportBox.y + viewportBox.h / 2)
+              ) < Math.max(80, viewportBox.w * 0.6)
+          );
+          if (match) {
+            const alpha = 0.58;
+            return {
+              x: match.x + (viewportBox.x - match.x) * alpha,
+              y: match.y + (viewportBox.y - match.y) * alpha,
+              w: match.w + (viewportBox.w - match.w) * alpha,
+              h: match.h + (viewportBox.h - match.h) * alpha,
+              score: viewportBox.score,
+              shirtColor: shirtColor || match.shirtColor
+            };
+          }
           return { ...viewportBox, shirtColor };
         });
     } catch {
       // Preserve last stable detection frame on transient GPU/WebGL hiccup
     } finally {
+      const dt = performance.now() - t0;
+      this.lastInferenceMs = Math.round(dt);
+      // Adaptive throttle: always leave headroom so touch events & FIRE stay instant
+      const minGap = this.lowEndMode ? 180 : 110;
+      this.detectIntervalMs = Math.max(minGap, Math.min(480, Math.round(dt * 1.45)));
       this.inferenceInFlight = false;
     }
   }
